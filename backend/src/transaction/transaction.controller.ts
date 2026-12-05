@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { TransactionService } from './transaction.service.js';
 import { CheckoutDto } from './dto/transaction.dto.js';
@@ -43,5 +43,11 @@ export class TransactionController {
   @Roles('OWNER', 'SUPER_ADMIN', 'CASHIER')
   refund(@Param('id') id: string, @CurrentUser() user: any) {
     return this.transactionService.refund(id, user.tenantId);
+  }
+
+  @Delete(':id')
+  @Roles('OWNER')
+  delete(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.transactionService.delete(id, user.tenantId);
   }
 }

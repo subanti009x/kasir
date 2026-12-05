@@ -137,6 +137,7 @@ export const transactionApi = {
   get: (token: string, id: string) => api<any>(`/transactions/${id}`, { token }),
   checkout: (token: string, data: any) => api<any>("/transactions/checkout", { method: "POST", body: data, token }),
   refund: (token: string, id: string) => api<any>(`/transactions/${id}/refund`, { method: "PATCH", token }),
+  delete: (token: string, id: string) => api<any>(`/transactions/${id}`, { method: "DELETE", token }),
 };
 
 // ---- Purchase Orders ----

@@ -6,7 +6,8 @@ import { useAuth } from "@/lib/auth";
 import { invalidateQueries, transactionRelatedKeys } from "@/lib/queryInvalidation";
 import { transactionApi, settingsApi } from "@/lib/api";
 import { ReceiptPdfPreview } from "@/components/ReceiptPdfPreview";
-import { Loader2, Eye, RotateCcw, X, Printer, MessageCircle, CheckCircle2, Clock, AlertCircle, Send } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { Loader2, Eye, Trash2, RotateCcw, X, Printer, MessageCircle, CheckCircle2, Clock, AlertCircle, Send } from "lucide-react";
 
 function formatCurrency(n: number) {
   return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", minimumFractionDigits: 0 }).format(n);
@@ -36,12 +37,13 @@ function WaStatusBadge({ logs }: { logs?: any[] }) {
 }
 
 export default function TransactionsPage() {
-  const { token } = useAuth();
+  const { token, isOwner } = useAuth();
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [detail, setDetail] = useState<any>(null);
+  const [transactionToDelete, setTransactionToDelete] = useState<any>(null);
   const [receiptPreview, setReceiptPreview] = useState<{ receipt: any; store: any } | null>(null);
 
   const { data, isLoading } = useQuery({
@@ -59,6 +61,15 @@ export default function TransactionsPage() {
   const refundMut = useMutation({
     mutationFn: (id: string) => transactionApi.refund(token!, id),
     onSuccess: async () => { await invalidateQueries(queryClient, transactionRelatedKeys); setDetail(null); },
+  });
+
+  const deleteMut = useMutation({
+    mutationFn: (id: string) => transactionApi.delete(token!, id),
+    onSuccess: async () => {
+      await invalidateQueries(queryClient, transactionRelatedKeys);
+      setTransactionToDelete(null);
+      setDetail(null);
+    },
   });
 
   const transactions = data?.data || [];
@@ -99,24 +110,34 @@ export default function TransactionsPage() {
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
           <table className="responsive-table w-full text-sm">
             <thead><tr className="border-b bg-slate-50 text-left text-xs uppercase text-slate-500">
-              <th className="px-4 py-3">ID Struk</th><th className="px-4 py-3">Tanggal</th><th className="px-4 py-3">Kasir</th><th className="px-4 py-3">Pembayaran</th><th className="px-4 py-3 text-right">Total</th><th className="px-4 py-3">Status</th><th className="px-4 py-3 text-center">WA</th><th className="px-4 py-3 text-right">Aksi</th>
+              <th className="px-4 py-3">ID Struk</th><th className="px-4 py-3">Produk</th><th className="px-4 py-3">Tanggal</th><th className="px-4 py-3">Kasir</th><th className="px-4 py-3">Pembayaran</th><th className="px-4 py-3 text-right">Total</th><th className="px-4 py-3">Status</th><th className="px-4 py-3 text-center">WA</th><th className="px-4 py-3 text-right">Aksi</th>
             </tr></thead>
             <tbody className="divide-y divide-slate-100">
               {transactions.map((tx: any) => (
                 <tr key={tx.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3 font-semibold text-slate-900">{tx.receiptId}</td>
-                  <td className="px-4 py-3 text-slate-500">{new Date(tx.createdAt).toLocaleString("id-ID")}</td>
-                  <td className="px-4 py-3">{tx.cashier?.name || "—"}</td>
-                  <td className="px-4 py-3"><span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold">{tx.paymentMethod === "Cash" ? "Tunai" : tx.paymentMethod}</span></td>
-                  <td className="px-4 py-3 text-right font-bold">{formatCurrency(tx.total)}</td>
-                  <td className="px-4 py-3"><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${tx.status === "COMPLETED" ? "bg-emerald-50 text-emerald-700" : tx.status === "REFUNDED" ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600"}`}>{tx.status === "COMPLETED" ? "LUNAS" : tx.status === "REFUNDED" ? "DI-REFUND" : tx.status}</span></td>
-                  <td className="px-4 py-3 text-center"><WaStatusBadge logs={tx.whatsappLogs} /></td>
-                  <td className="px-4 py-3 text-right">
-                    <button className="inline-grid size-9 place-items-center rounded-lg text-slate-400 hover:bg-teal-50 hover:text-teal-600" onClick={() => setDetail(tx)}><Eye size={15} /></button>
+                  <td data-label="ID Struk" className="px-4 py-3 font-semibold text-slate-900">{tx.receiptId}</td>
+                  <td data-label="Produk" className="min-w-48 max-w-72 px-4 py-3 text-xs text-slate-600">
+                    <div className="space-y-1" title={tx.items?.map((item: any) => item.product?.name || "Produk").join(", ")}>
+                      {tx.items?.length ? tx.items.map((item: any) => (
+                        <div key={item.id} className="line-clamp-1">{item.product?.name || "Produk"} <span className="text-slate-400">× {item.quantity}</span></div>
+                      )) : <span className="text-slate-400">—</span>}
+                    </div>
+                  </td>
+                  <td data-label="Tanggal" className="px-4 py-3 text-slate-500">{new Date(tx.createdAt).toLocaleString("id-ID")}</td>
+                  <td data-label="Kasir" className="px-4 py-3">{tx.cashier?.name || "—"}</td>
+                  <td data-label="Pembayaran" className="px-4 py-3"><span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold">{tx.paymentMethod === "Cash" ? "Tunai" : tx.paymentMethod}</span></td>
+                  <td data-label="Total" className="px-4 py-3 text-right font-bold">{formatCurrency(tx.total)}</td>
+                  <td data-label="Status" className="px-4 py-3"><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${tx.status === "COMPLETED" ? "bg-emerald-50 text-emerald-700" : tx.status === "REFUNDED" ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600"}`}>{tx.status === "COMPLETED" ? "LUNAS" : tx.status === "REFUNDED" ? "DI-REFUND" : tx.status}</span></td>
+                  <td data-label="WA" className="px-4 py-3 text-center"><WaStatusBadge logs={tx.whatsappLogs} /></td>
+                  <td data-label="Aksi" className="mobile-actions px-4 py-3 text-right">
+                    <div className="inline-flex items-center gap-1">
+                      <button type="button" aria-label={`Lihat transaksi ${tx.receiptId}`} title="Lihat transaksi" className="inline-grid size-9 place-items-center rounded-lg text-slate-400 hover:bg-teal-50 hover:text-teal-600" onClick={() => setDetail(tx)}><Eye size={15} /></button>
+                      {isOwner && <button type="button" aria-label={`Hapus transaksi ${tx.receiptId}`} title="Hapus transaksi" className="inline-grid size-9 place-items-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600" onClick={() => { deleteMut.reset(); setTransactionToDelete(tx); }}><Trash2 size={15} /></button>}
+                    </div>
                   </td>
                 </tr>
               ))}
-              {transactions.length === 0 && <tr><td colSpan={8} className="px-4 py-12 text-center text-slate-400">Transaksi tidak ditemukan</td></tr>}
+              {transactions.length === 0 && <tr><td colSpan={9} className="px-4 py-12 text-center text-slate-400">Transaksi tidak ditemukan</td></tr>}
             </tbody>
           </table>
         </div>
@@ -200,6 +221,17 @@ export default function TransactionsPage() {
       )}
 
       {receiptPreview && <ReceiptPdfPreview receipt={receiptPreview.receipt} store={receiptPreview.store} onClose={() => setReceiptPreview(null)} />}
+
+      <ConfirmDialog
+        open={!!transactionToDelete}
+        title="Hapus transaksi ini?"
+        description={<>Transaksi <strong className="font-semibold text-slate-900">{transactionToDelete?.receiptId}</strong> akan dihapus permanen. Jika transaksi masih berstatus lunas, stok akan dikembalikan dan jurnal penjualan akan dibalik. Riwayat notifikasi WhatsApp tetap tersimpan.</>}
+        confirmLabel="Hapus transaksi"
+        isPending={deleteMut.isPending}
+        error={deleteMut.isError ? (deleteMut.error as Error)?.message || "Transaksi gagal dihapus. Silakan coba lagi." : undefined}
+        onCancel={() => { if (!deleteMut.isPending) { setTransactionToDelete(null); deleteMut.reset(); } }}
+        onConfirm={() => { if (transactionToDelete && !deleteMut.isPending) deleteMut.mutate(transactionToDelete.id); }}
+      />
     </div>
   );
 }

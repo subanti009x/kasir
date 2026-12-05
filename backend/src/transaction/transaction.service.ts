@@ -337,4 +337,88 @@ export class TransactionService {
 
     return refunded;
   }
+
+  async delete(id: string, tenantId: string) {
+    const deleted = await this.prisma.$transaction(async (tx) => {
+      const transaction = await tx.transaction.findFirst({
+        where: { id, tenantId },
+        include: {
+          items: { include: { product: { select: { purchasePrice: true } } } },
+        },
+      });
+
+      if (!transaction) throw new NotFoundException('Transaction not found');
+      if (!['COMPLETED', 'REFUNDED', 'VOIDED'].includes(transaction.status)) {
+        throw new BadRequestException('Transaction cannot be deleted in its current status');
+      }
+
+      if (transaction.status === 'COMPLETED') {
+        for (const item of transaction.items) {
+          const quantity = item.quantity * item.conversionFactor;
+          await tx.product.update({
+            where: { id: item.productId },
+            data: { stock: { increment: quantity } },
+          });
+          await tx.inventoryLog.create({
+            data: {
+              type: 'STOCK_IN',
+              quantity,
+              note: `Transaksi ${transaction.receiptId} dihapus oleh pemilik`,
+              reference: transaction.id,
+              productId: item.productId,
+              tenantId,
+            },
+          });
+        }
+
+        // Reverse the original sale journal when it exists. Copying its lines
+        // keeps the reversal exact, including the original COGS calculation.
+        const saleJournal = await tx.journalEntry.findFirst({
+          where: { tenantId, referenceType: 'SALE', referenceId: transaction.id },
+          include: { lines: true },
+        });
+        const existingVoidJournal = await tx.journalEntry.findFirst({
+          where: { tenantId, referenceType: 'VOID', referenceId: transaction.id },
+          select: { id: true },
+        });
+        if (saleJournal && !existingVoidJournal) {
+          await tx.journalEntry.create({
+            data: {
+              tenantId,
+              entryDate: transaction.createdAt,
+              description: `Penghapusan transaksi ${transaction.receiptId}`,
+              referenceType: 'VOID',
+              referenceId: transaction.id,
+              lines: {
+                create: saleJournal.lines.map((line) => ({
+                  accountCategory: line.accountCategory,
+                  debit: line.credit,
+                  credit: line.debit,
+                  label: line.label,
+                })),
+              },
+            },
+          });
+        }
+      }
+
+      // Keep WhatsApp delivery history without leaving a relation to a deleted sale.
+      await tx.whatsappLog.updateMany({ where: { transactionId: id }, data: { transactionId: null } });
+      await tx.transaction.delete({ where: { id } });
+      return { id: transaction.id, receiptId: transaction.receiptId, status: transaction.status };
+    });
+
+    this.notifications.sendToTenant(tenantId, 'transaction-deleted', {
+      type: 'TRANSACTION_DELETED',
+      message: `Transaction ${deleted.receiptId} deleted by owner`,
+      transactionId: deleted.id,
+      timestamp: new Date().toISOString(),
+    });
+    this.notifications.notifyDataChanged(tenantId, 'transactions');
+    this.notifications.notifyDataChanged(tenantId, 'products');
+    this.notifications.notifyDataChanged(tenantId, 'inventory');
+    this.notifications.notifyDataChanged(tenantId, 'accounting');
+
+    return { id: deleted.id, receiptId: deleted.receiptId, message: 'Transaction deleted successfully' };
+  }
 }
