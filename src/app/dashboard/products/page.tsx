@@ -183,7 +183,6 @@ export default function ProductsPage() {
               {hasFeature("MULTI_UNIT") && <th className={`px-4 py-3 ${styles.unitColumn}`}>Satuan</th>}
               {hasFeature("EXPIRY_DATE") && <th className={`px-4 py-3 ${styles.expiryColumn}`}>Kedaluwarsa</th>}
               <th className={`px-4 py-3 text-right ${styles.stockColumn}`}>Stok</th><th className={`px-4 py-3 ${styles.statusColumn}`}>Status</th>
-              {canManage && <th className={`px-4 py-3 text-right ${styles.actionsColumn}`}>Aksi</th>}
             </tr></thead>
             <tbody className="divide-y divide-slate-100">
               {products.map((p: any) => (
@@ -193,7 +192,29 @@ export default function ProductsPage() {
                       <div className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-lg bg-slate-100 text-slate-400">
                         {p.image ? <img src={p.image} alt="" className="h-full w-full object-cover" /> : <Package size={17} />}
                       </div>
-                      <span className="min-w-0 break-words">{p.name}</span>
+                      <span className="min-w-0 flex-1 break-words">{p.name}</span>
+                      {canManage && (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label={`Edit ${p.name}`}
+                            title={`Edit ${p.name}`}
+                            className="inline-grid size-8 place-items-center rounded-md text-slate-500 transition-colors hover:bg-teal-50 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                            onClick={() => openEdit(p)}
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Hapus ${p.name}`}
+                            title={`Hapus ${p.name}`}
+                            className="inline-grid size-8 place-items-center rounded-md text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                            onClick={() => { setDeleteError(""); setProductToDelete(p); }}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </td>
                   <td className={`px-4 py-3 text-slate-500 ${styles.skuColumn}`} data-label="SKU">{p.sku}</td>
@@ -207,15 +228,9 @@ export default function ProductsPage() {
                     <span className={`font-semibold ${p.stock <= p.minStock ? "text-rose-600" : "text-emerald-600"}`}>{p.stock}</span>
                   </td>
                   <td className={`px-4 py-3 ${styles.statusColumn}`} data-label="Status"><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${p.status === "ACTIVE" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{p.status === "ACTIVE" ? "AKTIF" : "NONAKTIF"}</span></td>
-                  {canManage && (
-                    <td className={`mobile-actions px-4 py-3 text-right ${styles.actionsColumn}`} data-label="Aksi">
-                      <button className="mr-2 inline-grid size-9 place-items-center rounded-lg text-slate-400 hover:bg-teal-50 hover:text-teal-600" onClick={() => openEdit(p)}><Pencil size={15} /></button>
-                      <button aria-label={`Hapus ${p.name}`} className="inline-grid size-9 place-items-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600" onClick={() => { setDeleteError(""); setProductToDelete(p); }}><Trash2 size={15} /></button>
-                    </td>
-                  )}
                 </tr>
               ))}
-              {products.length === 0 && <tr><td colSpan={3 + 2 + (hasFeature("WHOLESALE_PRICING") ? 1 : 0) + (hasFeature("MULTI_UNIT") ? 1 : 0) + (hasFeature("EXPIRY_DATE") ? 1 : 0) + 1 + 1 + (canManage ? 1 : 0)} className="px-4 py-12 text-center text-slate-400">Produk tidak ditemukan</td></tr>}
+              {products.length === 0 && <tr><td colSpan={3 + 2 + (hasFeature("WHOLESALE_PRICING") ? 1 : 0) + (hasFeature("MULTI_UNIT") ? 1 : 0) + (hasFeature("EXPIRY_DATE") ? 1 : 0) + 1 + 1} className="px-4 py-12 text-center text-slate-400">Produk tidak ditemukan</td></tr>}
             </tbody>
           </table>
         </div>
@@ -225,7 +240,18 @@ export default function ProductsPage() {
       {modal && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-3 sm:p-4" onClick={(event) => { if (event.target === event.currentTarget) closeModal(); }}>
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-4 shadow-2xl sm:p-6" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between"><h3 className="text-lg font-bold">{modal === "create" ? "Tambah Produk Baru" : "Ubah Produk"}</h3><button onClick={closeModal}><X size={20} /></button></div>
+            <div className="sticky top-0 z-10 -mx-4 -mt-4 flex items-start justify-between gap-3 border-b border-slate-100 bg-white px-4 pb-3 pt-4 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6">
+              <div className="min-w-0">
+                <h3 className="text-lg font-bold">{modal === "create" ? "Tambah Produk Baru" : "Ubah Produk"}</h3>
+                {modal === "edit" && (
+                  <p className="mt-1 break-words text-sm font-semibold text-teal-800" aria-live="polite">
+                    {form.name.trim() || editingProduct?.name}
+                    {(form.sku.trim() || editingProduct?.sku) && <span className="ml-2 font-normal text-slate-500">SKU {form.sku.trim() || editingProduct?.sku}</span>}
+                  </p>
+                )}
+              </div>
+              <button type="button" aria-label="Tutup" onClick={closeModal} className="grid size-8 shrink-0 place-items-center rounded-md text-slate-500 hover:bg-slate-100"><X size={20} /></button>
+            </div>
             <form className="mt-4 space-y-3" onSubmit={handleSubmit}>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div><label className="text-xs font-medium text-slate-600">Nama Produk *</label><input className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>

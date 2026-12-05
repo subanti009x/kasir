@@ -36,35 +36,50 @@
     white-space: nowrap;
   }
 
+  .productsTable .productColumn {
+    position: sticky;
+    left: 0;
+    z-index: 3;
+    background: #fff;
+    box-shadow: 1px 0 0 #e2e8f0, 5px 0 8px -7px rgb(15 23 42 / 35%);
+  }
+
+  .productsTable thead .productColumn {
+    z-index: 4;
+    background: #f8fafc;
+  }
+
+  .productsTable tbody tr:hover .productColumn {
+    background: #f8fafc;
+  }
+
   .fullFeatureTable {
     min-width: 1420px;
     table-layout: fixed;
   }
 
-  .fullFeatureTable .productColumn { width: 16%; }
-  .fullFeatureTable .skuColumn { width: 8%; }
-  .fullFeatureTable .categoryColumn { width: 9%; }
-  .fullFeatureTable .priceColumn { width: 7.5%; }
-  .fullFeatureTable .unitColumn { width: 16%; }
+  .fullFeatureTable .productColumn { width: 22%; }
+  .fullFeatureTable .skuColumn { width: 10%; }
+  .fullFeatureTable .categoryColumn { width: 10%; }
+  .fullFeatureTable .priceColumn { width: 7%; }
+  .fullFeatureTable .unitColumn { width: 15%; }
   .fullFeatureTable .expiryColumn { width: 9%; }
   .fullFeatureTable .stockColumn { width: 5%; }
-  .fullFeatureTable .statusColumn { width: 7%; }
-  .fullFeatureTable .actionsColumn { width: 7.5%; }
+  .fullFeatureTable .statusColumn { width: 8%; }
 
   .compactTable {
     min-width: 1040px;
     table-layout: auto;
   }
 
-  .productColumn { min-width: 210px; }
-  .skuColumn { min-width: 110px; white-space: nowrap; }
+  .productColumn { min-width: 270px; }
+  .skuColumn { min-width: 120px; white-space: normal; overflow-wrap: anywhere; }
   .categoryColumn { min-width: 120px; overflow-wrap: anywhere; }
   .priceColumn { min-width: 108px; white-space: nowrap; }
   .unitColumn { min-width: 210px; overflow-wrap: break-word; }
   .expiryColumn { min-width: 126px; white-space: nowrap; }
   .stockColumn { min-width: 78px; white-space: nowrap; }
   .statusColumn { min-width: 92px; white-space: nowrap; }
-  .actionsColumn { min-width: 96px; white-space: nowrap; }
 }
 
 @media (max-width: 640px) {
