@@ -15,9 +15,17 @@ type LocalPrinter = {
 };
 type LocalPrinterResponse = { printers?: LocalPrinter[]; message?: string };
 type LoopbackPermissionState = PermissionState | "unsupported";
+type CachedPrinterSelection = {
+  printers: LocalPrinter[];
+  printerName: string;
+  paperName: string;
+  savedAt: number;
+};
 
 const PRODUCTION_APP_ORIGIN = "https://portal-kasir-rsi.vercel.app";
 const LOCAL_PRINTER_BRIDGE_URL = "http://127.0.0.1:3001/local-printers";
+const PRINTER_CACHE_KEY = "portal-kasir-receipt-printers-v1";
+const PRINTER_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const LOOPBACK_DENIED_MESSAGE = "Akses printer lokal diblokir browser. Buka ikon di kiri alamat situs → Pengaturan situs → Apps on device atau Loopback network → Izinkan. Setelah itu muat ulang halaman dan tekan Coba Lagi / Izinkan Printer.";
 const LOOPBACK_PROMPT_MESSAGE = "Tekan Coba Lagi / Izinkan Printer untuk menghubungkan aplikasi ke layanan printer di komputer ini.";
 const LOOPBACK_RETRY_MESSAGE = "Tidak dapat terhubung ke layanan printer lokal. Pastikan Portal Kasir RSI lokal berjalan. Jika izin pernah ditolak, aktifkan Apps on device atau Loopback network di Pengaturan situs browser, lalu coba lagi.";
@@ -49,6 +57,47 @@ async function fetchLocalPrinterList(endpoint: string): Promise<LocalPrinterResp
   return result;
 }
 
+function readCachedPrinterSelection(): CachedPrinterSelection | null {
+  try {
+    const raw = sessionStorage.getItem(PRINTER_CACHE_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as CachedPrinterSelection;
+    const printers = Array.isArray(value.printers)
+      ? value.printers.filter((printer) => typeof printer?.name === "string" && printer.receiptPaperSizes?.length)
+      : [];
+    if (!printers.length || !Number.isFinite(value.savedAt) || Date.now() - value.savedAt > PRINTER_CACHE_MAX_AGE_MS) {
+      return null;
+    }
+    const selectedPrinter = printers.find((printer) => printer.name === value.printerName)
+      || printers.find((printer) => printer.isDefault && printer.recommendedPaper)
+      || printers[0];
+    const selectedPaper = selectedPrinter.receiptPaperSizes.find((paper) => paper.name === value.paperName)
+      || selectedPrinter.recommendedPaper
+      || selectedPrinter.receiptPaperSizes[0];
+    if (!selectedPaper) return null;
+    return { ...value, printers, printerName: selectedPrinter.name, paperName: selectedPaper.name };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedPrinterSelection(printers: LocalPrinter[], printerName: string, paperName: string) {
+  if (!printers.length || !printerName || !paperName) return;
+  try {
+    sessionStorage.setItem(PRINTER_CACHE_KEY, JSON.stringify({ printers, printerName, paperName, savedAt: Date.now() }));
+  } catch {
+    // Browser storage can be unavailable in private or restricted sessions.
+  }
+}
+
+function clearCachedPrinterSelection() {
+  try {
+    sessionStorage.removeItem(PRINTER_CACHE_KEY);
+  } catch {
+    // Clearing an unavailable browser cache is best-effort.
+  }
+}
+
 export function ReceiptPdfPreview({
   receipt,
   store,
@@ -64,6 +113,7 @@ export function ReceiptPdfPreview({
   const [printerName, setPrinterName] = useState("");
   const [paperName, setPaperName] = useState("");
   const [printerDetectionDone, setPrinterDetectionDone] = useState(false);
+  const [printerCacheChecked, setPrinterCacheChecked] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [printMessage, setPrintMessage] = useState("");
   const [printerServiceError, setPrinterServiceError] = useState("");
@@ -73,6 +123,8 @@ export function ReceiptPdfPreview({
   const [loopbackPermissionState, setLoopbackPermissionState] = useState<LoopbackPermissionState>("unsupported");
   const [previewViewport, setPreviewViewport] = useState({ width: 900, height: 650 });
   const previewViewportRef = useRef<HTMLDivElement>(null);
+  const printerSelectionRef = useRef({ printerName: "", paperName: "" });
+  const printerWasDetectedRef = useRef(false);
   const { hasFeature, loading: featuresLoading } = useFeatures();
   const { token, user } = useAuth();
   const receiptFormat = hasFeature("FAJAR_CLIENT_RECEIPT") ? "FAJAR_CLIENT" : "DEFAULT";
@@ -103,11 +155,21 @@ export function ReceiptPdfPreview({
       .filter((printer) => printer.receiptPaperSizes?.length);
     setPrinters(supported);
     const preferred = supported.find((printer) => printer.isDefault && printer.recommendedPaper) || supported[0];
-    if (preferred) {
-      setPrinterName(preferred.name);
-      setPaperName(preferred.recommendedPaper?.name || preferred.receiptPaperSizes[0]?.name || "");
+    const selected = supported.find((printer) => printer.name === printerSelectionRef.current.printerName) || preferred;
+    const paper = selected?.receiptPaperSizes.find((item) => item.name === printerSelectionRef.current.paperName)
+      || selected?.recommendedPaper
+      || selected?.receiptPaperSizes[0];
+    if (selected && paper) {
+      printerSelectionRef.current = { printerName: selected.name, paperName: paper.name };
+      printerWasDetectedRef.current = true;
+      setPrinterName(selected.name);
+      setPaperName(paper.name);
       setPrinterServiceError("");
+      writeCachedPrinterSelection(supported, selected.name, paper.name);
     } else {
+      printerSelectionRef.current = { printerName: "", paperName: "" };
+      printerWasDetectedRef.current = false;
+      clearCachedPrinterSelection();
       setPrinterServiceError(result.message || "Belum ada printer dengan ukuran kertas struk yang terdeteksi.");
     }
   }, []);
@@ -130,12 +192,26 @@ export function ReceiptPdfPreview({
     const endpoint = hosted
       ? LOCAL_PRINTER_BRIDGE_URL
       : "/local-printers";
+    const cached = windowsBrowser ? readCachedPrinterSelection() : null;
+    const hasCachedPrinter = !!cached;
+    setPrinterCacheChecked(true);
     setProductionHosted(hosted);
     setLocalBridgeSupported(windowsBrowser);
     setPrinterServiceUrl(endpoint);
-    setPrinterDetectionDone(false);
+    setPrinterDetectionDone(hasCachedPrinter);
     setPrinterServiceError("");
-    setPrinters([]);
+    if (cached) {
+      printerSelectionRef.current = { printerName: cached.printerName, paperName: cached.paperName };
+      printerWasDetectedRef.current = true;
+      setPrinters(cached.printers);
+      setPrinterName(cached.printerName);
+      setPaperName(cached.paperName);
+    } else {
+      printerWasDetectedRef.current = false;
+      setPrinters([]);
+      setPrinterName("");
+      setPaperName("");
+    }
 
     if (!windowsBrowser && hosted) {
       setPrinterServiceError("Cetak langsung printer lokal tersedia di Windows. Di Android atau iPhone/iPad, gunakan Cetak dari dialog perangkat agar printer yang didukung sistem operasi dapat dipilih.");
@@ -153,10 +229,15 @@ export function ReceiptPdfPreview({
           const permission = hosted ? await getLoopbackPermissionState() : "unsupported";
           if (!active) return;
           setLoopbackPermissionState(permission);
-          setPrinters([]);
-          setPrinterServiceError(permission === "denied"
-            ? LOOPBACK_DENIED_MESSAGE
-            : `${LOOPBACK_RETRY_MESSAGE} ${reason instanceof Error ? reason.message : ""}`.trim());
+          if (permission === "denied") {
+            setPrinters([]);
+            setPrinterName("");
+            setPaperName("");
+            setPrinterServiceError(LOOPBACK_DENIED_MESSAGE);
+          } else if (!hasCachedPrinter) {
+            setPrinters([]);
+            setPrinterServiceError(`${LOOPBACK_RETRY_MESSAGE} ${reason instanceof Error ? reason.message : ""}`.trim());
+          }
         })
         .finally(() => {
           if (active) setPrinterDetectionDone(true);
@@ -169,9 +250,15 @@ export function ReceiptPdfPreview({
       void getLoopbackPermissionState().then((permission) => {
         if (!active) return;
         setLoopbackPermissionState(permission);
-        if (permission === "granted") {
+        if (permission === "granted" || (permission === "unsupported" && hasCachedPrinter)) {
+          // A cached successful selection means this browser already reached
+          // the local bridge. On browsers that do not expose permission state,
+          // quietly revalidate it instead of showing the first-run prompt.
           loadPrinters();
         } else {
+          setPrinters([]);
+          setPrinterName("");
+          setPaperName("");
           setPrinterServiceError(permission === "denied" ? LOOPBACK_DENIED_MESSAGE : LOOPBACK_PROMPT_MESSAGE);
           setPrinterDetectionDone(true);
         }
@@ -207,7 +294,7 @@ export function ReceiptPdfPreview({
 
   async function requestPrinterAccessAgain() {
     if (!localBridgeSupported) return;
-    setPrinterDetectionDone(false);
+    if (!printerWasDetectedRef.current) setPrinterDetectionDone(false);
     setPrinterServiceError("");
     setPrintMessage("");
 
@@ -289,7 +376,7 @@ export function ReceiptPdfPreview({
           </button>
         </header>
 
-        {!printerDetectionDone ? (
+        {!printerCacheChecked ? null : !printerDetectionDone ? (
           <div className="border-b border-slate-200 bg-white px-4 py-3 text-sm text-slate-500 sm:px-5">
             <span className="inline-flex items-center gap-2"><Loader2 size={15} className="animate-spin" /> Mendeteksi printer pada komputer ini...</span>
           </div>
@@ -299,8 +386,11 @@ export function ReceiptPdfPreview({
               Printer struk
               <select value={printerName} onChange={(event) => {
                 const nextPrinter = printers.find((printer) => printer.name === event.target.value);
+                const nextPaper = nextPrinter?.recommendedPaper?.name || nextPrinter?.receiptPaperSizes[0]?.name || "";
+                printerSelectionRef.current = { printerName: event.target.value, paperName: nextPaper };
                 setPrinterName(event.target.value);
-                setPaperName(nextPrinter?.recommendedPaper?.name || nextPrinter?.receiptPaperSizes[0]?.name || "");
+                setPaperName(nextPaper);
+                writeCachedPrinterSelection(printers, event.target.value, nextPaper);
                 setPrintMessage("");
               }} className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900">
                 {printers.map((printer) => <option key={printer.name} value={printer.name}>{printer.name}</option>)}
@@ -308,7 +398,12 @@ export function ReceiptPdfPreview({
             </label>
             <label className="block text-xs font-semibold text-slate-600">
               Ukuran yang didukung
-              <select value={paperName} onChange={(event) => { setPaperName(event.target.value); setPrintMessage(""); }} className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900">
+              <select value={paperName} onChange={(event) => {
+                printerSelectionRef.current = { printerName, paperName: event.target.value };
+                setPaperName(event.target.value);
+                writeCachedPrinterSelection(printers, printerName, event.target.value);
+                setPrintMessage("");
+              }} className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900">
                 {selectedPrinter?.receiptPaperSizes.map((paper) => <option key={paper.name} value={paper.name}>{paper.name}</option>)}
               </select>
             </label>
