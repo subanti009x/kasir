@@ -347,7 +347,7 @@ export default function SettingsPage() {
           Tombol <strong>Cetak Struk</strong> akan membuka pratinjau PDF struk. Dari pratinjau, Anda dapat memeriksa hasilnya, mengunduh PDF, atau membuka tombol cetak pada penampil PDF untuk memilih printer.
         </p>
         <p className="mt-3 text-xs leading-relaxed text-slate-500">
-          PDF menggunakan lebar struk yang tersimpan di browser (default 80 mm), sementara panjangnya mengikuti isi transaksi. Ukuran kertas yang tersedia saat mencetak tetap mengikuti printer dan driver Windows.
+          PDF menggunakan lebar struk yang tersimpan di browser (default 80 mm), sementara panjangnya mengikuti isi transaksi. Printer dan ukuran kertas dipilih melalui dialog cetak perangkat; website yang di-hosting tidak dapat membaca daftar printer USB atau Bluetooth secara langsung.
         </p>
       </div>
 

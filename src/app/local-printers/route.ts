@@ -42,7 +42,11 @@ function sameOrigin(request: Request): boolean {
 
 export async function GET() {
   if (process.platform !== "win32") {
-    return Response.json({ message: "Deteksi printer lokal otomatis hanya tersedia di Windows." }, { status: 501 });
+    return Response.json({
+      mode: "browser",
+      printers: [],
+      message: "Server hosting tidak dapat membaca printer di perangkat pengguna. Gunakan dialog cetak browser atau sistem operasi.",
+    }, { headers: { "Cache-Control": "no-store" } });
   }
   try {
     const result = await runPrinterBridge({ action: "list" });
@@ -54,7 +58,7 @@ export async function GET() {
 
 export async function POST(request: Request) {
   if (!sameOrigin(request)) return Response.json({ message: "Permintaan printer harus berasal dari aplikasi ini." }, { status: 403 });
-  if (process.platform !== "win32") return Response.json({ message: "Cetak langsung printer lokal hanya tersedia di Windows." }, { status: 501 });
+  if (process.platform !== "win32") return Response.json({ message: "Server hosting tidak dapat mengirim pekerjaan cetak ke printer lokal. Buka pratinjau PDF lalu pilih printer melalui dialog cetak browser atau sistem operasi." }, { status: 501 });
 
   try {
     const payload = await request.json();
