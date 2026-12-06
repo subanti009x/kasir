@@ -5,7 +5,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { io, type Socket } from "socket.io-client";
 import { useAuth } from "@/lib/auth";
-import { getNotificationSocketConfig } from "@/lib/realtime";
+import { getNotificationSocketConfig, isNotificationSocketEnabled } from "@/lib/realtime";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { userApi } from "@/lib/api";
 import { categoryRelatedKeys, customerRelatedKeys, invalidateQueries, productRelatedKeys, transactionRelatedKeys } from "@/lib/queryInvalidation";
@@ -95,7 +95,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     const socketConfig = getNotificationSocketConfig();
     if (!socketConfig) {
       setSocketConnected(false);
-      setSocketError("Pembaruan langsung belum dikonfigurasi");
+      setSocketError("");
       return;
     }
 
@@ -350,8 +350,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
                     <div>
                       <p className="text-sm font-bold text-slate-950">Notifikasi</p>
-                      <p className={`text-xs ${socketConnected ? "text-emerald-600" : "text-amber-600"}`}>
-                        {user.tenantId ? (socketConnected ? "Terhubung secara langsung" : socketError || "Menghubungkan...") : "Akun platform"}
+                      <p className={`text-xs ${socketConnected ? "text-emerald-600" : isNotificationSocketEnabled() ? "text-amber-600" : "text-slate-500"}`}>
+                        {user.tenantId ? (socketConnected ? "Terhubung secara langsung" : isNotificationSocketEnabled() ? socketError || "Menghubungkan..." : "Notifikasi real-time dijeda sementara") : "Akun platform"}
                       </p>
                     </div>
                     <div className="flex items-center gap-1">

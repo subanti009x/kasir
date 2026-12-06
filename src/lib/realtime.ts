@@ -4,7 +4,13 @@ type NotificationSocketConfig = {
   url: string;
 };
 
+export function isNotificationSocketEnabled(): boolean {
+  return process.env.NEXT_PUBLIC_NOTIFICATION_WEBSOCKET_ENABLED?.toLowerCase() !== "false";
+}
+
 export function getNotificationSocketConfig(): NotificationSocketConfig | null {
+  if (!isNotificationSocketEnabled()) return null;
+
   const configuredUrl = process.env.NEXT_PUBLIC_NOTIFICATION_SOCKET_URL;
   if (configuredUrl) {
     return {

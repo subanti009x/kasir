@@ -14,20 +14,30 @@ type NotificationTokenPayload = {
   tenantId?: string | null;
 };
 
+function NotificationWebSocketGateway(): ClassDecorator {
+  if (process.env.NOTIFICATION_WEBSOCKET_ENABLED?.toLowerCase() === 'false') {
+    // Keep the provider available for API services, but omit gateway metadata
+    // so Nest does not start the Socket.IO notification server in production.
+    return () => {};
+  }
+
+  return WebSocketGateway({
+    cors: {
+      origin: getCorsOrigin(),
+      credentials: true,
+    },
+    namespace: '/notifications',
+    path: getSocketPath(),
+    transports: ['websocket', 'polling'],
+  });
+}
+
 function getSocketPath(): string {
   return '/socket.io';
 }
 
 @Injectable()
-@WebSocketGateway({
-  cors: {
-    origin: getCorsOrigin(),
-    credentials: true,
-  },
-  namespace: '/notifications',
-  path: getSocketPath(),
-  transports: ['websocket', 'polling'],
-})
+@NotificationWebSocketGateway()
 export class NotificationGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
   server: Server;
@@ -76,6 +86,7 @@ export class NotificationGateway implements OnGatewayConnection, OnGatewayDiscon
 
   // Called by other services to push notifications
   sendToTenant(tenantId: string, event: string, data: any) {
+    if (!this.server) return;
     this.server.to(`tenant:${tenantId}`).emit(event, data);
   }
 
