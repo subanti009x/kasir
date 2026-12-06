@@ -188,7 +188,7 @@ function Print-Receipt($InputData) {
     Add-FajarPairLine -Lines $lines -Label 'Kembali' -Value (Format-Rupiah ([double]$receipt.changeDue)) -Columns $columns
     Add-ReceiptLine -Lines $lines -Text ''
     Add-WrappedLine -Lines $lines -Text 'Link Kritik dan Saran' -Columns $columns -Align 'center'
-    Add-WrappedLine -Lines $lines -Text 'olshopin.com/f/2751517' -Columns $columns -Align 'center'
+    Add-WrappedLine -Lines $lines -Text 'bit.ly/portal-kasir-rsi' -Columns $columns -Align 'center'
   } else {
     Add-PairLine -Lines $lines -Label 'Subtotal' -Value (Format-Rupiah ([double]$receipt.subtotal)) -Columns $columns
     if ([double]$receipt.discount -gt 0) { Add-PairLine -Lines $lines -Label 'Diskon' -Value ('-' + (Format-Rupiah ([double]$receipt.discount))) -Columns $columns }
@@ -207,7 +207,8 @@ function Print-Receipt($InputData) {
     Add-WrappedLine -Lines $lines -Text 'tidak dapat dikembalikan' -Columns $columns -Align 'center'
   }
 
-  $height = [Math]::Max(100, [int][Math]::Ceiling(($lines.Count * $lineHeightPoints + 16) / 72 * 100))
+  $trailingPoints = if ($fajarFormat) { 8 } else { 16 }
+  $height = [Math]::Max(100, [int][Math]::Ceiling(($lines.Count * $lineHeightPoints + $trailingPoints) / 72 * 100))
   $customPaper = [System.Drawing.Printing.PaperSize]::new($paperName, $paperWidth, $height)
   $document = New-Object System.Drawing.Printing.PrintDocument
   $document.DocumentName = "Struk $($receipt.receiptId)"

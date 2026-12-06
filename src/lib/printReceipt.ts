@@ -498,13 +498,12 @@ function createFajarReceiptPdf(
   addPair(`Bayar (${method})`, fmtCurrency(receipt.amountPaid), { size: baseSize + 0.5 });
   addPair("Kembali", fmtCurrency(receipt.changeDue), { size: baseSize + 0.5 });
   lines.push({ text: "", size: baseSize + 2 });
-  lines.push({ text: "", size: baseSize + 2 });
-  lines.push({ text: "", size: baseSize + 2 });
   addWrapped("Link Kritik dan Saran", { align: "center", size: baseSize });
-  addWrapped("olshopin.com/f/2751517", { align: "center", size: baseSize });
+  addWrapped("bit.ly/portal-kasir-rsi", { align: "center", size: baseSize });
 
   const lineHeight = (line: ReceiptLine) => Math.max(3.6, (line.size || baseSize) * 0.42);
-  const paperHeightMm = Math.max(50, paddingMm * 2 + lines.reduce((height, line) => height + lineHeight(line), 0) + 2);
+  const lineContentHeightMm = lines.reduce((height, line) => height + lineHeight(line), 0);
+  const paperHeightMm = Math.max(50, paddingMm + lineContentHeightMm + 1);
   const pdf = new JsPDF({ orientation: "portrait", unit: "mm", format: [paperWidthMm, paperHeightMm], compress: true });
   let y = paddingMm;
   for (const line of lines) {
