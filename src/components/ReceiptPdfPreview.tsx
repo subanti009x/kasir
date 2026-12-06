@@ -30,6 +30,17 @@ const LOOPBACK_DENIED_MESSAGE = "Akses printer lokal diblokir browser. Buka ikon
 const LOOPBACK_PROMPT_MESSAGE = "Tekan Coba Lagi / Izinkan Printer untuk menghubungkan aplikasi ke layanan printer di komputer ini.";
 const LOOPBACK_RETRY_MESSAGE = "Tidak dapat terhubung ke layanan printer lokal. Pastikan Portal Kasir RSI lokal berjalan. Jika izin pernah ditolak, aktifkan Apps on device atau Loopback network di Pengaturan situs browser, lalu coba lagi.";
 
+function getDevicePrintGuidance(userAgent: string, platform: string, maxTouchPoints: number): string {
+  if (/android/i.test(userAgent)) {
+    return "Printer Bluetooth yang dipasangkan tidak bisa dideteksi langsung oleh browser Android. Tekan tombol untuk membuka struk, lalu pilih Cetak dan printer melalui layanan cetak Android yang tersedia.";
+  }
+  const isAppleMobile = /iphone|ipad|ipod/i.test(userAgent) || (/mac/i.test(platform) && maxTouchPoints > 1);
+  if (isAppleMobile) {
+    return "Safari iPhone/iPad tidak menyediakan akses Bluetooth langsung. Tekan tombol untuk membuka struk, lalu pilih Bagikan > Cetak dengan AirPrint atau aplikasi printer yang kompatibel.";
+  }
+  return "Browser ini tidak menyediakan akses langsung ke printer lokal. Buka struk lalu pilih printer melalui dialog cetak perangkat.";
+}
+
 async function getLoopbackPermissionState(): Promise<LoopbackPermissionState> {
   if (!navigator.permissions?.query) return "unsupported";
   try {
@@ -213,8 +224,8 @@ export function ReceiptPdfPreview({
       setPaperName("");
     }
 
-    if (!windowsBrowser && hosted) {
-      setPrinterServiceError("Cetak langsung printer lokal tersedia di Windows. Di Android atau iPhone/iPad, gunakan Cetak dari dialog perangkat agar printer yang didukung sistem operasi dapat dipilih.");
+    if (!windowsBrowser) {
+      setPrinterServiceError(getDevicePrintGuidance(navigator.userAgent, navigator.platform, navigator.maxTouchPoints));
       setPrinterDetectionDone(true);
       return () => { active = false; };
     }
@@ -367,10 +378,20 @@ export function ReceiptPdfPreview({
           {pdfUrl && <a href={pdfUrl} download={fileName} className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
             <Download size={15} /> Unduh PDF
           </a>}
-          <button type="button" onClick={() => void printToSelectedPrinter()} disabled={printing || !printerDetectionDone || !selectedPrinter || !selectedPaper} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
-            {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
-            {printing ? "Mengirim..." : "Print"}
-          </button>
+          {localBridgeSupported ? (
+            <button type="button" onClick={() => void printToSelectedPrinter()} disabled={printing || !printerDetectionDone || !selectedPrinter || !selectedPaper} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
+              {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
+              {printing ? "Mengirim..." : "Print"}
+            </button>
+          ) : pdfUrl ? (
+            <a href={pdfUrl} target="_blank" rel="noopener noreferrer" className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800">
+              <Printer size={15} /> Buka cetak
+            </a>
+          ) : (
+            <button type="button" disabled className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white opacity-50">
+              <Printer size={15} /> Print
+            </button>
+          )}
           <button type="button" aria-label="Tutup pengaturan cetak" onClick={onClose} className="grid size-9 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900">
             <X size={19} />
           </button>
@@ -414,17 +435,22 @@ export function ReceiptPdfPreview({
             </p>
           </div>
         ) : (
-          <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
-            <p role="status" className="min-w-0 flex-1 text-xs leading-relaxed text-amber-700">
+          <div className="flex flex-col items-stretch gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
+            <p role="status" className="w-full text-xs leading-relaxed text-amber-700">
               {printerServiceError || "Printer struk belum terdeteksi."}
               {productionHosted && localBridgeSupported && loopbackPermissionState !== "denied" && " Pastikan aplikasi lokal Portal Kasir RSI berjalan di komputer kasir."}
             </p>
-            {localBridgeSupported && <button type="button" onClick={() => void requestPrinterAccessAgain()} disabled={!printerDetectionDone} className="h-9 shrink-0 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60">
-              {!printerDetectionDone ? "Menghubungkan..." : "Coba Lagi / Izinkan Printer"}
-            </button>}
-            {pdfUrl && <a href={pdfUrl} target="_blank" rel="noopener noreferrer" className="h-9 shrink-0 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-              Cetak dari dialog perangkat
-            </a>}
+            <div className="flex flex-wrap items-center gap-2">
+              {localBridgeSupported && <button type="button" onClick={() => void requestPrinterAccessAgain()} disabled={!printerDetectionDone} className="h-10 shrink-0 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60">
+                {!printerDetectionDone ? "Menghubungkan..." : "Coba Lagi / Izinkan Printer"}
+              </button>}
+              {!localBridgeSupported && pdfUrl && <a href={pdfUrl} target="_blank" rel="noopener noreferrer" className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                <Printer size={15} /> Coba Lagi / Izinkan Printer
+              </a>}
+              {!localBridgeSupported && !pdfUrl && <button type="button" disabled className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 opacity-50">
+                <Loader2 size={15} className="animate-spin" /> Menyiapkan struk...
+              </button>}
+            </div>
             {printMessage && <p role="status" className="w-full text-xs text-slate-600">{printMessage}</p>}
           </div>
         )}
