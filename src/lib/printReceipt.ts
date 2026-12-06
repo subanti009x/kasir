@@ -291,7 +291,24 @@ export function buildReceiptHTML(receipt: ReceiptData, store: StoreInfo, printSe
 </html>`;
 }
 
-type ReceiptLine = { text: string; rightText?: string; align?: "left" | "center" | "right"; bold?: boolean; divider?: boolean; size?: number };
+export type ReceiptPreviewLine = {
+  text: string;
+  rightText?: string;
+  align?: "left" | "center" | "right";
+  bold?: boolean;
+  divider?: boolean;
+  size?: number;
+  heightMm: number;
+};
+
+export type ReceiptPreviewLayout = {
+  paperWidthMm: number;
+  paperHeightMm: number;
+  paddingMm: number;
+  lines: ReceiptPreviewLine[];
+};
+
+type ReceiptLine = Omit<ReceiptPreviewLine, "heightMm">;
 
 function pdfSafeText(value: string): string {
   return value.replace(/[\u00a0\u202f]/g, " ").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7E]/g, "?");
@@ -303,122 +320,58 @@ export async function createReceiptPdf(
   store: StoreInfo,
   detectedPaperWidthMm?: number,
   receiptFormat: "DEFAULT" | "FAJAR_CLIENT" = "DEFAULT",
+  detectedPaperHeightMm?: number,
 ): Promise<Blob> {
   const { jsPDF } = await import("jspdf");
   const paperWidthMm = Number.isFinite(detectedPaperWidthMm)
     ? Math.min(120, Math.max(40, Number(detectedPaperWidthMm)))
     : readReceiptPrintSettings().paperWidthMm;
-  if (receiptFormat === "FAJAR_CLIENT") return createFajarReceiptPdf(jsPDF, receipt, paperWidthMm);
-  const fontSize = paperWidthMm <= 62 ? 8 : 9;
-  const lineHeightMm = fontSize * 0.42;
-  const paddingMm = 3;
-  const printableWidthMm = paperWidthMm - paddingMm * 2;
-  const maxColumns = Math.max(20, Math.floor(printableWidthMm / (fontSize * 0.6 * 25.4 / 72)));
-  const lines: ReceiptLine[] = [];
-  const addWrapped = (text: string | undefined, align: ReceiptLine["align"] = "left", bold = false) => {
-    const safe = pdfSafeText(text || "").trim();
-    if (!safe) return;
-    const words = safe.split(/\s+/);
-    let current = "";
-    for (const word of words) {
-      let remaining = word;
-      while (remaining.length > maxColumns) {
-        if (current) { lines.push({ text: current, align, bold }); current = ""; }
-        lines.push({ text: remaining.slice(0, maxColumns), align, bold });
-        remaining = remaining.slice(maxColumns);
-      }
-      if (current && current.length + remaining.length + 1 > maxColumns) {
-        lines.push({ text: current, align, bold });
-        current = remaining;
-      } else {
-        current = current ? `${current} ${remaining}` : remaining;
-      }
-    }
-    if (current) lines.push({ text: current, align, bold });
-  };
-  const divider = () => lines.push({ text: "-".repeat(maxColumns), divider: true });
-  const pair = (label: string, value: string, bold = false) => {
-    const safeLabel = pdfSafeText(label);
-    const safeValue = pdfSafeText(value);
-    if (safeLabel.length + safeValue.length + 1 <= maxColumns) {
-      lines.push({ text: `${safeLabel}${" ".repeat(maxColumns - safeLabel.length - safeValue.length)}${safeValue}`, bold });
-    } else {
-      lines.push({ text: safeLabel, bold });
-      lines.push({ text: safeValue, align: "right", bold });
-    }
-  };
-
-  addWrapped(store.name || "Toko", "center", true);
-  addWrapped(store.address, "center");
-  addWrapped(store.phone, "center");
-  divider();
-  addWrapped(receipt.receiptId, "left", true);
-  addWrapped(fmtDate(receipt.createdAt));
-  addWrapped(receipt.cashier?.name ? `Kasir: ${receipt.cashier.name}` : undefined);
-  divider();
-  for (const item of receipt.items) {
-    addWrapped(`${item.product?.name || "Item"}${item.unitName ? ` (${item.unitName})` : ""}`, "left", true);
-    const quantity = Number(item.quantity) || 0;
-    const unitPrice = quantity ? item.subtotal / quantity : 0;
-    const detail = `${quantity} x ${fmtCurrency(unitPrice)}`;
-    const price = fmtCurrency(item.subtotal);
-    if (detail.length + price.length + 1 <= maxColumns) {
-      lines.push({ text: `${detail}${" ".repeat(maxColumns - detail.length - price.length)}${price}`, align: "left" });
-    } else {
-      lines.push({ text: detail });
-      lines.push({ text: price, align: "right" });
-    }
-  }
-  divider();
-  pair("Subtotal", fmtCurrency(receipt.subtotal));
-  if (receipt.discount) pair("Diskon", `-${fmtCurrency(receipt.discount)}`);
-  pair("Pajak", fmtCurrency(receipt.tax));
-  divider();
-  pair("TOTAL", fmtCurrency(receipt.total), true);
-  divider();
-  const payments = receipt.payments?.length
-    ? receipt.payments
-    : [{ id: "payment", method: receipt.paymentMethod, amount: receipt.amountPaid }];
-  for (const payment of payments) pair(payment.method, fmtCurrency(payment.amount));
-  pair("Bayar", fmtCurrency(receipt.amountPaid), true);
-  pair("Kembali", fmtCurrency(receipt.changeDue));
-  divider();
-  addWrapped("Terima Kasih!", "center", true);
-  addWrapped("Barang yang sudah dibeli", "center");
-  addWrapped("tidak dapat dikembalikan", "center");
-
-  const paperHeightMm = Math.max(45, paddingMm * 2 + lines.length * lineHeightMm + 3);
-  const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: [paperWidthMm, paperHeightMm], compress: true });
+  const layout = buildReceiptPreviewLayout(receipt, store, paperWidthMm, receiptFormat, detectedPaperHeightMm);
+  const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: [layout.paperWidthMm, layout.paperHeightMm], compress: true });
   pdf.setFont("courier", "normal");
-  pdf.setFontSize(fontSize);
-  let y = paddingMm + fontSize * 25.4 / 72;
-  for (const line of lines) {
+  const isFajar = receiptFormat === "FAJAR_CLIENT";
+  const defaultFontSize = layout.paperWidthMm <= 62 ? 8 : 9;
+  let y = isFajar ? layout.paddingMm : layout.paddingMm + defaultFontSize * 25.4 / 72;
+  for (const line of layout.lines) {
+    const size = line.size || defaultFontSize;
+    const lineHeightMm = line.heightMm;
     if (line.divider) {
-      pdf.setLineDashPattern([0.7, 0.6], 0);
-      pdf.setLineWidth(0.15);
-      pdf.line(paddingMm, y - 1, paperWidthMm - paddingMm, y - 1);
+      pdf.setLineDashPattern(isFajar ? [0.8, 0.7] : [0.7, 0.6], 0);
+      pdf.setLineWidth(isFajar ? 0.16 : 0.15);
+      const dividerY = isFajar ? y + lineHeightMm * 0.55 : y - 1;
+      pdf.line(layout.paddingMm, dividerY, layout.paperWidthMm - layout.paddingMm, dividerY);
       pdf.setLineDashPattern([], 0);
-    } else {
+    } else if (line.text) {
       pdf.setFont("courier", line.bold ? "bold" : "normal");
-      pdf.text(line.text, line.align === "center" ? paperWidthMm / 2 : line.align === "right" ? paperWidthMm - paddingMm : paddingMm, y, {
+      pdf.setFontSize(size);
+      const baseline = isFajar ? y + lineHeightMm * 0.82 : y;
+      if (line.rightText !== undefined) {
+        pdf.text(line.text, layout.paddingMm, baseline, { maxWidth: (layout.paperWidthMm - layout.paddingMm * 2) / 2 });
+        pdf.text(line.rightText, layout.paperWidthMm - layout.paddingMm, baseline, { align: "right", maxWidth: (layout.paperWidthMm - layout.paddingMm * 2) / 2 });
+      } else {
+        pdf.text(line.text, line.align === "center" ? layout.paperWidthMm / 2 : line.align === "right" ? layout.paperWidthMm - layout.paddingMm : layout.paddingMm, baseline, {
         align: line.align || "left",
-        maxWidth: printableWidthMm,
-      });
+          maxWidth: layout.paperWidthMm - layout.paddingMm * 2,
+        });
+      }
     }
     y += lineHeightMm;
   }
   return pdf.output("blob");
 }
 
-function createFajarReceiptPdf(
-  JsPDF: typeof import("jspdf").jsPDF,
+export function buildReceiptPreviewLayout(
   receipt: ReceiptData,
+  store: StoreInfo,
   paperWidthMm: number,
-): Blob {
-  const paddingMm = paperWidthMm <= 62 ? 3 : 4;
-  const baseSize = paperWidthMm <= 62 ? 8.5 : 10.5;
+  receiptFormat: "DEFAULT" | "FAJAR_CLIENT" = "DEFAULT",
+  detectedPaperHeightMm?: number,
+): ReceiptPreviewLayout {
+  const isFajar = receiptFormat === "FAJAR_CLIENT";
+  const paddingMm = isFajar ? (paperWidthMm <= 62 ? 3 : 4) : 3;
+  const baseSize = isFajar ? (paperWidthMm <= 62 ? 8.5 : 10.5) : (paperWidthMm <= 62 ? 8 : 9);
   const printableWidthMm = paperWidthMm - paddingMm * 2;
-  const maxColumns = Math.max(18, Math.floor(printableWidthMm / (baseSize * 0.6 * 25.4 / 72)));
+  const maxColumns = Math.max(isFajar ? 18 : 20, Math.floor(printableWidthMm / (baseSize * 0.6 * 25.4 / 72)));
   const lines: ReceiptLine[] = [];
   const addWrapped = (text: string | undefined, options: Pick<ReceiptLine, "align" | "bold" | "size"> = {}) => {
     const safe = pdfSafeText(text || "").trim();
@@ -446,7 +399,8 @@ function createFajarReceiptPdf(
   const addPair = (label: string, value: string, options: Pick<ReceiptLine, "bold" | "size"> = {}) => {
     const safeLabel = pdfSafeText(label);
     const safeValue = pdfSafeText(value);
-    if (safeLabel.length + safeValue.length + 1 <= maxColumns) {
+    const halfColumns = Math.floor(maxColumns / 2);
+    if (safeLabel.length <= halfColumns && safeValue.length <= halfColumns) {
       lines.push({ text: safeLabel, rightText: safeValue, ...options });
     } else {
       addWrapped(safeLabel, options);
@@ -454,6 +408,79 @@ function createFajarReceiptPdf(
     }
   };
 
+  let lineHeight: (line: ReceiptLine) => number;
+  if (!isFajar) {
+    const defaultLineHeight = baseSize * 0.48;
+    const addDefaultWrapped = (text: string | undefined, align: ReceiptLine["align"] = "left", bold = false) => {
+      const safe = pdfSafeText(text || "").trim();
+      if (!safe) return;
+      const words = safe.split(/\s+/);
+      let current = "";
+      for (const word of words) {
+        let remaining = word;
+        while (remaining.length > maxColumns) {
+          if (current) { lines.push({ text: current, align, bold }); current = ""; }
+          lines.push({ text: remaining.slice(0, maxColumns), align, bold });
+          remaining = remaining.slice(maxColumns);
+        }
+        if (current && current.length + remaining.length + 1 > maxColumns) {
+          lines.push({ text: current, align, bold });
+          current = remaining;
+        } else current = current ? `${current} ${remaining}` : remaining;
+      }
+      if (current) lines.push({ text: current, align, bold });
+    };
+    const addDefaultPair = (label: string, value: string, bold = false) => {
+      const safeLabel = pdfSafeText(label);
+      const safeValue = pdfSafeText(value);
+      if (safeLabel.length + safeValue.length + 1 <= maxColumns) {
+        lines.push({ text: `${safeLabel}${" ".repeat(maxColumns - safeLabel.length - safeValue.length)}${safeValue}`, bold });
+      } else {
+        lines.push({ text: safeLabel, bold });
+        lines.push({ text: safeValue, align: "right", bold });
+      }
+    };
+    const defaultDivider = () => lines.push({ text: "-".repeat(maxColumns), divider: true });
+    addDefaultWrapped(store.name || "Toko", "center", true);
+    addDefaultWrapped(store.address, "center");
+    addDefaultWrapped(store.phone, "center");
+    defaultDivider();
+    addDefaultWrapped(receipt.receiptId, "left", true);
+    addDefaultWrapped(fmtDate(receipt.createdAt));
+    addDefaultWrapped(receipt.cashier?.name ? `Kasir: ${receipt.cashier.name}` : undefined);
+    defaultDivider();
+    for (const item of receipt.items) {
+      addDefaultWrapped(`${item.product?.name || "Item"}${item.unitName ? ` (${item.unitName})` : ""}`, "left", true);
+      const quantity = Number(item.quantity) || 0;
+      const unitPrice = quantity ? item.subtotal / quantity : 0;
+      const detail = `${quantity} x ${fmtCurrency(unitPrice)}`;
+      const price = fmtCurrency(item.subtotal);
+      if (detail.length + price.length + 1 <= maxColumns) {
+        lines.push({ text: `${detail}${" ".repeat(maxColumns - detail.length - price.length)}${price}`, align: "left" });
+      } else {
+        lines.push({ text: detail });
+        lines.push({ text: price, align: "right" });
+      }
+    }
+    defaultDivider();
+    addDefaultPair("Subtotal", fmtCurrency(receipt.subtotal));
+    if (receipt.discount) addDefaultPair("Diskon", `-${fmtCurrency(receipt.discount)}`);
+    addDefaultPair("Pajak", fmtCurrency(receipt.tax));
+    defaultDivider();
+    addDefaultPair("TOTAL", fmtCurrency(receipt.total), true);
+    defaultDivider();
+    const defaultPayments = receipt.payments?.length
+      ? receipt.payments
+      : [{ id: "payment", method: receipt.paymentMethod, amount: receipt.amountPaid }];
+    for (const payment of defaultPayments) addDefaultPair(payment.method, fmtCurrency(payment.amount));
+    addDefaultPair("Bayar", fmtCurrency(receipt.amountPaid), true);
+    addDefaultPair("Kembali", fmtCurrency(receipt.changeDue));
+    defaultDivider();
+    addDefaultWrapped("Terima Kasih!", "center", true);
+    addDefaultWrapped("Barang yang sudah dibeli", "center");
+    addDefaultWrapped("tidak dapat dikembalikan", "center");
+    lineHeight = () => defaultLineHeight;
+  } else {
   const created = new Date(receipt.createdAt);
   const dateText = Number.isNaN(created.getTime())
     ? receipt.createdAt
@@ -497,38 +524,26 @@ function createFajarReceiptPdf(
   addPair("Total", fmtCurrency(receipt.total), { size: baseSize + 0.5 });
   addPair(`Bayar (${method})`, fmtCurrency(receipt.amountPaid), { size: baseSize + 0.5 });
   addPair("Kembali", fmtCurrency(receipt.changeDue), { size: baseSize + 0.5 });
+  // Keep a small visual pause before the feedback link without wasting roll paper.
   lines.push({ text: "", size: baseSize + 2 });
   addWrapped("Link Kritik dan Saran", { align: "center", size: baseSize });
   addWrapped("bit.ly/portal-kasir-rsi", { align: "center", size: baseSize });
-
-  const lineHeight = (line: ReceiptLine) => Math.max(3.6, (line.size || baseSize) * 0.42);
-  const lineContentHeightMm = lines.reduce((height, line) => height + lineHeight(line), 0);
-  const paperHeightMm = Math.max(50, paddingMm + lineContentHeightMm + 1);
-  const pdf = new JsPDF({ orientation: "portrait", unit: "mm", format: [paperWidthMm, paperHeightMm], compress: true });
-  let y = paddingMm;
-  for (const line of lines) {
-    const size = line.size || baseSize;
-    const height = lineHeight(line);
-    if (line.divider) {
-      const dividerY = y + height * 0.55;
-      pdf.setDrawColor(30);
-      pdf.setLineWidth(0.16);
-      pdf.setLineDashPattern([0.8, 0.7], 0);
-      pdf.line(paddingMm, dividerY, paperWidthMm - paddingMm, dividerY);
-      pdf.setLineDashPattern([], 0);
-    } else if (line.text) {
-      pdf.setFont("courier", line.bold ? "bold" : "normal");
-      pdf.setFontSize(size);
-      const baseline = y + height * 0.82;
-      if (line.rightText !== undefined) {
-        pdf.text(line.text, paddingMm, baseline, { maxWidth: printableWidthMm / 2 });
-        pdf.text(line.rightText, paperWidthMm - paddingMm, baseline, { align: "right", maxWidth: printableWidthMm / 2 });
-      } else {
-        const x = line.align === "center" ? paperWidthMm / 2 : line.align === "right" ? paperWidthMm - paddingMm : paddingMm;
-        pdf.text(line.text, x, baseline, { align: line.align || "left", maxWidth: printableWidthMm });
-      }
-    }
-    y += height;
+    lineHeight = (line) => Math.max(4.2, (line.size || baseSize) * 0.48);
   }
-  return pdf.output("blob");
+  const lineContentHeightMm = lines.reduce((height, line) => height + lineHeight(line), 0);
+  // Preserve the 3 mm top inset but leave only a small 1 mm tail after the Fajar URL.
+  const contentHeightMm = Math.max(
+    isFajar ? 50 : 45,
+    lineContentHeightMm + (isFajar ? paddingMm + 1 : paddingMm * 2 + 3),
+  );
+  const requestedHeightMm = Number(detectedPaperHeightMm);
+  const paperHeightMm = Number.isFinite(requestedHeightMm) && requestedHeightMm >= 50 && requestedHeightMm < 1000
+    ? Math.max(contentHeightMm, requestedHeightMm)
+    : contentHeightMm;
+  return {
+    paperWidthMm,
+    paperHeightMm,
+    paddingMm,
+    lines: lines.map((line) => ({ ...line, heightMm: lineHeight(line) })),
+  };
 }

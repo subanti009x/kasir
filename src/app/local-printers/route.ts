@@ -4,6 +4,31 @@ import path from "node:path";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const PRODUCTION_APP_ORIGIN = "https://portal-kasir-rsi.vercel.app";
+const ALLOWED_APP_ORIGINS = new Set([
+  PRODUCTION_APP_ORIGIN,
+  "http://localhost:3001",
+  "http://127.0.0.1:3001",
+]);
+
+function originIsAllowed(origin: string | null): origin is string {
+  return !!origin && ALLOWED_APP_ORIGINS.has(origin);
+}
+
+function responseHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get("origin");
+  const headers: Record<string, string> = { "Cache-Control": "no-store", Vary: "Origin" };
+  if (originIsAllowed(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+    headers["Access-Control-Allow-Private-Network"] = "true";
+  }
+  return headers;
+}
+
+function jsonResponse(request: Request, value: unknown, status = 200) {
+  return Response.json(value, { status, headers: responseHeaders(request) });
+}
+
 function runPrinterBridge(input: Record<string, unknown>) {
   return new Promise<any>((resolve, reject) => {
     const script = path.join(process.cwd(), "scripts", "Windows-Printer-Bridge.ps1");
@@ -35,59 +60,70 @@ function runPrinterBridge(input: Record<string, unknown>) {
   });
 }
 
-function sameOrigin(request: Request): boolean {
+export async function OPTIONS(request: Request) {
   const origin = request.headers.get("origin");
-  return !!origin && new URL(origin).origin === new URL(request.url).origin;
+  if (!originIsAllowed(origin)) return new Response(null, { status: 403 });
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...responseHeaders(request),
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type",
+      "Access-Control-Allow-Private-Network": "true",
+      "Access-Control-Max-Age": "600",
+    },
+  });
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const origin = request.headers.get("origin");
+  if (origin && !originIsAllowed(origin)) return jsonResponse(request, { message: "Situs ini tidak diizinkan mengakses printer lokal." }, 403);
   if (process.platform !== "win32") {
-    return Response.json({
-      mode: "browser",
-      printers: [],
-      message: "Server hosting tidak dapat membaca printer di perangkat pengguna. Gunakan dialog cetak browser atau sistem operasi.",
-    }, { headers: { "Cache-Control": "no-store" } });
+    return jsonResponse(request, { message: "Deteksi printer lokal otomatis hanya tersedia di Windows." }, 501);
   }
   try {
     const result = await runPrinterBridge({ action: "list" });
-    return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+    return jsonResponse(request, result);
   } catch (error) {
-    return Response.json({ message: error instanceof Error ? error.message : "Gagal membaca printer Windows." }, { status: 500 });
+    return jsonResponse(request, { message: error instanceof Error ? error.message : "Gagal membaca printer Windows." }, 500);
   }
 }
 
 export async function POST(request: Request) {
-  if (!sameOrigin(request)) return Response.json({ message: "Permintaan printer harus berasal dari aplikasi ini." }, { status: 403 });
-  if (process.platform !== "win32") return Response.json({ message: "Server hosting tidak dapat mengirim pekerjaan cetak ke printer lokal. Buka pratinjau PDF lalu pilih printer melalui dialog cetak browser atau sistem operasi." }, { status: 501 });
+  const origin = request.headers.get("origin");
+  if (!originIsAllowed(origin)) return jsonResponse(request, { message: "Situs ini tidak diizinkan mengakses printer lokal." }, 403);
+  if (process.platform !== "win32") return jsonResponse(request, { message: "Cetak langsung printer lokal hanya tersedia di Windows." }, 501);
 
   try {
     const payload = await request.json();
     const serialized = JSON.stringify(payload);
     if (!payload?.receipt?.receiptId || !payload?.printerName || !payload?.paperSizeName || serialized.length > 500_000) {
-      return Response.json({ message: "Data struk atau pilihan printer belum lengkap." }, { status: 400 });
+      return jsonResponse(request, { message: "Data struk atau pilihan printer belum lengkap." }, 400);
     }
     if (payload.receiptFormat !== undefined && !["DEFAULT", "FAJAR_CLIENT"].includes(payload.receiptFormat)) {
-      return Response.json({ message: "Format struk tidak dikenal." }, { status: 400 });
+      return jsonResponse(request, { message: "Format struk tidak dikenal." }, 400);
     }
     if (payload.receiptFormat === "FAJAR_CLIENT") {
       const tenantId = typeof payload.tenantId === "string" ? payload.tenantId : "";
       const authorization = request.headers.get("authorization");
       if (!tenantId || !authorization) {
-        return Response.json({ message: "Sesi toko diperlukan untuk mencetak format khusus Fajar." }, { status: 401 });
+        return jsonResponse(request, { message: "Sesi toko diperlukan untuk mencetak format khusus Fajar." }, 401);
       }
-      const backendUrl = (process.env.BACKEND_URL || "http://localhost:3000").replace(/\/$/, "");
+      const backendUrl = origin === PRODUCTION_APP_ORIGIN
+        ? `${PRODUCTION_APP_ORIGIN}/_/backend`
+        : (process.env.BACKEND_URL || "http://localhost:3000").replace(/\/$/, "");
       const featureResponse = await fetch(`${backendUrl}/api/exclusive-features/check/${encodeURIComponent(tenantId)}`, {
         headers: { Authorization: authorization },
         cache: "no-store",
       });
       const featureResult = await featureResponse.json().catch(() => null);
       if (!featureResponse.ok || !featureResult?.featureMap?.FAJAR_CLIENT_RECEIPT) {
-        return Response.json({ message: "Format struk khusus hanya tersedia untuk Toko Fajar." }, { status: 403 });
+        return jsonResponse(request, { message: "Format struk khusus hanya tersedia untuk Toko Fajar." }, 403);
       }
     }
     const result = await runPrinterBridge({ action: "print", ...payload });
-    return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+    return jsonResponse(request, result);
   } catch (error) {
-    return Response.json({ message: error instanceof Error ? error.message : "Gagal mencetak struk." }, { status: 500 });
+    return jsonResponse(request, { message: error instanceof Error ? error.message : "Gagal mencetak struk." }, 500);
   }
 }

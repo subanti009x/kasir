@@ -21,7 +21,7 @@ function Get-PrinterInfo {
       foreach ($paper in $settings.PaperSizes) {
         $widthMm = [Math]::Round($paper.Width * 0.254, 1)
         $heightMm = [Math]::Round($paper.Height * 0.254, 1)
-        $namedAsRoll = $paper.PaperName -match '(?i)receipt|roll|58\s*mm|80\s*mm|thermal|struk'
+        $namedAsRoll = $paper.PaperName -match '(?i)receipt|roll|58\s*mm|58\s*\(\s*\d+\s*\)|80\s*mm|thermal|struk'
         $commonRollWidth = ($widthMm -ge 54 -and $widthMm -le 62) -or ($widthMm -ge 76 -and $widthMm -le 84)
         $looksLikeRoll = $namedAsRoll -or ($commonRollWidth -and $heightMm -ge 150)
         if ($looksLikeRoll) {
@@ -54,23 +54,26 @@ function Get-PrinterInfo {
 }
 
 function Add-ReceiptLine {
-  param([System.Collections.Generic.List[object]]$Lines, [string]$Text, [string]$Align = 'left', [bool]$Bold = $false, [string]$RightText = $null)
+  param([System.Collections.Generic.List[object]]$Lines, [string]$Text, [string]$Align = 'left', [bool]$Bold = $false, [string]$RightText = $null, [double]$FontSize = 0)
   $line = @{ text = $Text; align = $Align; bold = $Bold }
   if ($null -ne $RightText) { $line.rightText = $RightText }
+  if ($FontSize -gt 0) { $line.fontSize = $FontSize }
   $Lines.Add($line)
 }
 
 function Add-WrappedLine {
-  param([System.Collections.Generic.List[object]]$Lines, [string]$Text, [int]$Columns, [string]$Align = 'left', [bool]$Bold = $false)
+  param([System.Collections.Generic.List[object]]$Lines, [string]$Text, [int]$Columns, [string]$Align = 'left', [bool]$Bold = $false, [double]$FontSize = 0, [double]$BaseFontSize = 0)
   if ([string]::IsNullOrWhiteSpace($Text)) { return }
+  $lineColumns = $Columns
+  if ($FontSize -gt 0 -and $BaseFontSize -gt 0) { $lineColumns = [Math]::Max(16, [int][Math]::Floor($Columns * $BaseFontSize / $FontSize)) }
   $remaining = $Text.Trim()
-  while ($remaining.Length -gt $Columns) {
-    $cut = $remaining.LastIndexOf(' ', [Math]::Min($Columns, $remaining.Length - 1))
-    if ($cut -lt 1) { $cut = $Columns }
-    Add-ReceiptLine -Lines $Lines -Text $remaining.Substring(0, $cut).TrimEnd() -Align $Align -Bold $Bold
+  while ($remaining.Length -gt $lineColumns) {
+    $cut = $remaining.LastIndexOf(' ', [Math]::Min($lineColumns, $remaining.Length - 1))
+    if ($cut -lt 1) { $cut = $lineColumns }
+    Add-ReceiptLine -Lines $Lines -Text $remaining.Substring(0, $cut).TrimEnd() -Align $Align -Bold $Bold -FontSize $FontSize
     $remaining = $remaining.Substring($cut).TrimStart()
   }
-  Add-ReceiptLine -Lines $Lines -Text $remaining -Align $Align -Bold $Bold
+  Add-ReceiptLine -Lines $Lines -Text $remaining -Align $Align -Bold $Bold -FontSize $FontSize
 }
 
 function Format-Rupiah([double]$Value) {
@@ -94,12 +97,13 @@ function Add-PairLine {
 }
 
 function Add-FajarPairLine {
-  param([System.Collections.Generic.List[object]]$Lines, [string]$Label, [string]$Value, [int]$Columns, [bool]$Bold = $False)
-  if ($Label.Length + $Value.Length + 1 -le $Columns) {
-    Add-ReceiptLine -Lines $Lines -Text $Label -RightText $Value -Bold $Bold
+  param([System.Collections.Generic.List[object]]$Lines, [string]$Label, [string]$Value, [int]$Columns, [bool]$Bold = $False, [double]$FontSize = 0, [double]$BaseFontSize = 0)
+  $halfColumns = [Math]::Floor($Columns / 2)
+  if ($Label.Length -le $halfColumns -and $Value.Length -le $halfColumns) {
+    Add-ReceiptLine -Lines $Lines -Text $Label -RightText $Value -Bold $Bold -FontSize $FontSize
   } else {
-    Add-WrappedLine -Lines $Lines -Text $Label -Columns $Columns -Bold $Bold
-    Add-ReceiptLine -Lines $Lines -Text $Value -Align 'right' -Bold $Bold
+    Add-WrappedLine -Lines $Lines -Text $Label -Columns $Columns -Bold $Bold -FontSize $FontSize -BaseFontSize $BaseFontSize
+    Add-ReceiptLine -Lines $Lines -Text $Value -Align 'right' -Bold $Bold -FontSize $FontSize
   }
 }
 
@@ -117,10 +121,11 @@ function Print-Receipt($InputData) {
   $fajarFormat = [string]$InputData.receiptFormat -eq 'FAJAR_CLIENT'
   $paperWidth = [int]$paper.Width
   $paperWidthMm = [Math]::Round($paperWidth * 0.254, 1)
-  $fontSize = if ($fajarFormat) { if ($paperWidthMm -le 62) { 8.5 } else { 10.5 } } elseif ($paperWidthMm -le 62) { 7.5 } else { 9.0 }
+  $fontSize = if ($fajarFormat) { if ($paperWidthMm -le 62) { 8.5 } else { 10.5 } } elseif ($paperWidthMm -le 62) { 8.0 } else { 9.0 }
   $fontFamily = 'Courier New'
-  $lineHeightPoints = $fontSize * 1.45
-  $printablePoints = ($paperWidth * 0.72) - 17
+  $marginMm = 3.0
+  $marginPoints = $marginMm * 72 / 25.4
+  $printablePoints = ($paperWidth * 0.72) - ($marginPoints * 2)
   $columns = [Math]::Max(18, [int][Math]::Floor($printablePoints / ($fontSize * 0.60)))
   $lines = New-Object 'System.Collections.Generic.List[object]'
   $culture = [Globalization.CultureInfo]::GetCultureInfo('id-ID')
@@ -135,11 +140,12 @@ function Print-Receipt($InputData) {
   $dash = '-' * $columns
 
   $storeName = if ($fajarFormat) { 'Toko Fajar' } else { [string]$store.name }
-  Add-WrappedLine -Lines $lines -Text $storeName -Columns $columns -Align 'center' -Bold $true
   if ($fajarFormat) {
-    Add-WrappedLine -Lines $lines -Text 'M737+XG5, Panyingkiran Kidul, Kec. Cantigi, Kabupaten Indramayu, Jawa Barat 45258, Indonesia' -Columns $columns -Align 'center'
-    Add-WrappedLine -Lines $lines -Text '+62 823 93495020' -Columns $columns -Align 'center'
+    Add-WrappedLine -Lines $lines -Text $storeName -Columns $columns -Align 'center' -Bold $true -FontSize ($fontSize + 4) -BaseFontSize $fontSize
+    Add-WrappedLine -Lines $lines -Text 'M737+XG5, Panyingkiran Kidul, Kec. Cantigi, Kabupaten Indramayu, Jawa Barat 45258, Indonesia' -Columns $columns -Align 'center' -FontSize ([Math]::Max(8, $fontSize - 1)) -BaseFontSize $fontSize
+    Add-WrappedLine -Lines $lines -Text '+62 823 93495020' -Columns $columns -Align 'center' -FontSize ([Math]::Max(8, $fontSize - 1)) -BaseFontSize $fontSize
   } else {
+    Add-WrappedLine -Lines $lines -Text $storeName -Columns $columns -Align 'center' -Bold $true
     if ($store.address) { Add-WrappedLine -Lines $lines -Text ([string]$store.address) -Columns $columns -Align 'center' }
     if ($store.phone) { Add-WrappedLine -Lines $lines -Text ([string]$store.phone) -Columns $columns -Align 'center' }
   }
@@ -147,7 +153,7 @@ function Print-Receipt($InputData) {
   if ($fajarFormat) {
     $cashierName = if ($receipt.cashier -and $receipt.cashier.name) { [string]$receipt.cashier.name } else { '' }
     if ($cashierName -and $dateText.Length + $cashierName.Length + 1 -le $columns) {
-      Add-PairLine -Lines $lines -Label $dateText -Value $cashierName -Columns $columns
+      Add-FajarPairLine -Lines $lines -Label $dateText -Value $cashierName -Columns $columns -FontSize $fontSize -BaseFontSize $fontSize
     } else {
       Add-WrappedLine -Lines $lines -Text $dateText -Columns $columns
       if ($cashierName) { Add-WrappedLine -Lines $lines -Text $cashierName -Columns $columns -Align 'right' }
@@ -165,13 +171,14 @@ function Print-Receipt($InputData) {
   foreach ($item in $receipt.items) {
     $name = [string]$item.product.name
     if ($item.unitName) { $name += " ($($item.unitName))" }
-    Add-WrappedLine -Lines $lines -Text $name -Columns $columns -Bold $true
+    if ($fajarFormat) { Add-WrappedLine -Lines $lines -Text $name -Columns $columns -Bold $true -FontSize ($fontSize + 0.5) -BaseFontSize $fontSize }
+    else { Add-WrappedLine -Lines $lines -Text $name -Columns $columns -Bold $true }
     $quantity = [double]$item.quantity
     $unitPrice = if ($quantity -ne 0) { [double]$item.subtotal / $quantity } else { 0 }
     $unitPriceText = if ($fajarFormat) { [Math]::Round($unitPrice).ToString('N0', [Globalization.CultureInfo]::GetCultureInfo('en-US')) } else { Format-Rupiah $unitPrice }
     $left = ('{0} x {1}' -f $quantity.ToString('0.##', $culture), $unitPriceText)
     $right = Format-Rupiah ([double]$item.subtotal)
-    if ($fajarFormat) { Add-FajarPairLine -Lines $lines -Label $left -Value $right -Columns $columns }
+    if ($fajarFormat) { Add-FajarPairLine -Lines $lines -Label $left -Value $right -Columns $columns -FontSize $fontSize -BaseFontSize $fontSize }
     elseif ($left.Length + $right.Length + 1 -le $columns) {
       Add-ReceiptLine -Lines $lines -Text ($left + (' ' * ($columns - $left.Length - $right.Length)) + $right)
     } else {
@@ -182,13 +189,17 @@ function Print-Receipt($InputData) {
 
   Add-ReceiptLine -Lines $lines -Text $dash
   if ($fajarFormat) {
-    $paymentMethod = if (@($receipt.payments).Count -gt 0) { [string]$receipt.payments[0].method } else { [string]$receipt.paymentMethod }
-    Add-FajarPairLine -Lines $lines -Label 'Total' -Value (Format-Rupiah ([double]$receipt.total)) -Columns $columns
-    Add-FajarPairLine -Lines $lines -Label ("Bayar (" + (Format-PaymentMethod $paymentMethod) + ")") -Value (Format-Rupiah ([double]$receipt.amountPaid)) -Columns $columns
-    Add-FajarPairLine -Lines $lines -Label 'Kembali' -Value (Format-Rupiah ([double]$receipt.changeDue)) -Columns $columns
-    Add-ReceiptLine -Lines $lines -Text ''
-    Add-WrappedLine -Lines $lines -Text 'Link Kritik dan Saran' -Columns $columns -Align 'center'
-    Add-WrappedLine -Lines $lines -Text 'bit.ly/portal-kasir-rsi' -Columns $columns -Align 'center'
+    $receiptPayments = @()
+    if ($null -ne $receipt.payments) {
+      $receiptPayments = @($receipt.payments | Where-Object { $null -ne $_ })
+    }
+    $paymentMethod = if ($receiptPayments.Count -gt 0) { [string]$receiptPayments[0].method } else { [string]$receipt.paymentMethod }
+    Add-FajarPairLine -Lines $lines -Label 'Total' -Value (Format-Rupiah ([double]$receipt.total)) -Columns $columns -FontSize ($fontSize + 0.5) -BaseFontSize $fontSize
+    Add-FajarPairLine -Lines $lines -Label ("Bayar (" + (Format-PaymentMethod $paymentMethod) + ")") -Value (Format-Rupiah ([double]$receipt.amountPaid)) -Columns $columns -FontSize ($fontSize + 0.5) -BaseFontSize $fontSize
+    Add-FajarPairLine -Lines $lines -Label 'Kembali' -Value (Format-Rupiah ([double]$receipt.changeDue)) -Columns $columns -FontSize ($fontSize + 0.5) -BaseFontSize $fontSize
+    Add-ReceiptLine -Lines $lines -Text '' -FontSize ($fontSize + 2)
+    Add-WrappedLine -Lines $lines -Text 'Link Kritik dan Saran' -Columns $columns -Align 'center' -FontSize $fontSize -BaseFontSize $fontSize
+    Add-WrappedLine -Lines $lines -Text 'bit.ly/portal-kasir-rsi' -Columns $columns -Align 'center' -FontSize $fontSize -BaseFontSize $fontSize
   } else {
     Add-PairLine -Lines $lines -Label 'Subtotal' -Value (Format-Rupiah ([double]$receipt.subtotal)) -Columns $columns
     if ([double]$receipt.discount -gt 0) { Add-PairLine -Lines $lines -Label 'Diskon' -Value ('-' + (Format-Rupiah ([double]$receipt.discount))) -Columns $columns }
@@ -196,7 +207,10 @@ function Print-Receipt($InputData) {
     Add-ReceiptLine -Lines $lines -Text $dash
     Add-PairLine -Lines $lines -Label 'TOTAL' -Value (Format-Rupiah ([double]$receipt.total)) -Columns $columns -Bold $true
     Add-ReceiptLine -Lines $lines -Text $dash
-    $payments = @($receipt.payments)
+    $payments = @()
+    if ($null -ne $receipt.payments) {
+      $payments = @($receipt.payments | Where-Object { $null -ne $_ })
+    }
     if ($payments.Count -eq 0) { $payments = @(@{ method = $receipt.paymentMethod; amount = $receipt.amountPaid }) }
     foreach ($payment in $payments) { Add-PairLine -Lines $lines -Label ([string]$payment.method) -Value (Format-Rupiah ([double]$payment.amount)) -Columns $columns }
     Add-PairLine -Lines $lines -Label 'Bayar' -Value (Format-Rupiah ([double]$receipt.amountPaid)) -Columns $columns -Bold $true
@@ -207,8 +221,20 @@ function Print-Receipt($InputData) {
     Add-WrappedLine -Lines $lines -Text 'tidak dapat dikembalikan' -Columns $columns -Align 'center'
   }
 
-  $trailingPoints = if ($fajarFormat) { 8 } else { 16 }
-  $height = [Math]::Max(100, [int][Math]::Ceiling(($lines.Count * $lineHeightPoints + $trailingPoints) / 72 * 100))
+  $contentLinesHeightMm = 0.0
+  foreach ($line in $lines) {
+    $lineSize = if ($line.fontSize) { [double]$line.fontSize } else { [double]$fontSize }
+    $contentLinesHeightMm += [Math]::Max(4.2, $lineSize * 0.48)
+  }
+  # Print begins 3 mm from the top; 4 mm total leaves only about 1 mm below the URL.
+  $pagePaddingMm = if ($fajarFormat) { 4.0 } else { 9.0 }
+  $minimumPageHeightMm = if ($fajarFormat) { 50.0 } else { 45.0 }
+  $contentHeightMm = [Math]::Max($minimumPageHeightMm, $pagePaddingMm + $contentLinesHeightMm)
+  $requestedPaperHeightMm = [double]$InputData.paperHeightMm
+  if ($requestedPaperHeightMm -ge 50 -and $requestedPaperHeightMm -lt 1000) {
+    $contentHeightMm = [Math]::Max($contentHeightMm, $requestedPaperHeightMm)
+  }
+  $height = [Math]::Max([int][Math]::Ceiling($minimumPageHeightMm / 0.254), [int][Math]::Ceiling($contentHeightMm / 0.254))
   $customPaper = [System.Drawing.Printing.PaperSize]::new($paperName, $paperWidth, $height)
   $document = New-Object System.Drawing.Printing.PrintDocument
   $document.DocumentName = "Struk $($receipt.receiptId)"
@@ -222,25 +248,26 @@ function Print-Receipt($InputData) {
     $graphics = $eventArgs.Graphics
     $graphics.PageUnit = [System.Drawing.GraphicsUnit]::Point
     $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::SingleBitPerPixelGridFit
-    $regular = [System.Drawing.Font]::new($fontFamily, [single]$fontSize, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
-    $boldFont = [System.Drawing.Font]::new($fontFamily, [single]$fontSize, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Point)
     $pageWidthPoints = $paperWidth * 0.72
-    $left = 5.0
-    $width = $pageWidthPoints - 10.0
-    $y = 4.0
+    $left = $marginMm * 72 / 25.4
+    $width = $pageWidthPoints - ($left * 2)
+    $y = 3.0 * 72 / 25.4
     foreach ($line in $lines) {
-      $font = if ($line.bold) { $boldFont } else { $regular }
+      $lineSize = if ($line.fontSize) { [single]$line.fontSize } else { [single]$fontSize }
+      $lineHeight = [Math]::Max(4.2, $lineSize * 0.48) * 72 / 25.4
+      $fontStyle = if ($line.bold) { [System.Drawing.FontStyle]::Bold } else { [System.Drawing.FontStyle]::Regular }
+      $font = [System.Drawing.Font]::new($fontFamily, $lineSize, $fontStyle, [System.Drawing.GraphicsUnit]::Point)
       $format = [System.Drawing.StringFormat]::new()
       switch ($line.align) {
         'center' { $format.Alignment = [System.Drawing.StringAlignment]::Center }
         'right' { $format.Alignment = [System.Drawing.StringAlignment]::Far }
         default { $format.Alignment = [System.Drawing.StringAlignment]::Near }
       }
-      $rect = [System.Drawing.RectangleF]::new($left, $y, $width, ($lineHeightPoints + 1))
+      $rect = [System.Drawing.RectangleF]::new($left, $y, $width, ($lineHeight + 1))
       if ($null -ne $line.rightText) {
         $rightSize = $graphics.MeasureString([string]$line.rightText, $font).Width
-        $leftRect = [System.Drawing.RectangleF]::new($left, $y, [Math]::Max(1, $width - $rightSize - 4), ($lineHeightPoints + 1))
-        $rightRect = [System.Drawing.RectangleF]::new(($left + $width - $rightSize - 2), $y, ($rightSize + 2), ($lineHeightPoints + 1))
+        $leftRect = [System.Drawing.RectangleF]::new($left, $y, [Math]::Max(1, $width - $rightSize - 4), ($lineHeight + 1))
+        $rightRect = [System.Drawing.RectangleF]::new(($left + $width - $rightSize - 2), $y, ($rightSize + 2), ($lineHeight + 1))
         $rightFormat = [System.Drawing.StringFormat]::new()
         $rightFormat.Alignment = [System.Drawing.StringAlignment]::Far
         $graphics.DrawString([string]$line.text, $font, [System.Drawing.Brushes]::Black, $leftRect, $format)
@@ -249,11 +276,10 @@ function Print-Receipt($InputData) {
       } else {
         $graphics.DrawString([string]$line.text, $font, [System.Drawing.Brushes]::Black, $rect, $format)
       }
-      $y += $lineHeightPoints
+      $y += $lineHeight
       $format.Dispose()
+      $font.Dispose()
     }
-    $regular.Dispose()
-    $boldFont.Dispose()
     $eventArgs.HasMorePages = $false
   }.GetNewClosure())
   $document.Print()

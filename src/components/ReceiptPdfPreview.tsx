@@ -1,9 +1,21 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, Loader2, Printer, X } from "lucide-react";
-import { createReceiptPdf, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
+import { buildReceiptPreviewLayout, createReceiptPdf, readReceiptPrintSettings, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
 import { useFeatures } from "@/lib/useFeatures";
+import { useAuth } from "@/lib/auth";
+
+type ReceiptPaper = { name: string; widthMm: number; heightMm: number };
+type LocalPrinter = {
+  name: string;
+  isDefault: boolean;
+  receiptPaperSizes: ReceiptPaper[];
+  recommendedPaper: ReceiptPaper | null;
+};
+
+const PRODUCTION_APP_ORIGIN = "https://portal-kasir-rsi.vercel.app";
+const LOCAL_PRINTER_BRIDGE_URL = "http://127.0.0.1:3001/local-printers";
 
 export function ReceiptPdfPreview({
   receipt,
@@ -16,19 +28,103 @@ export function ReceiptPdfPreview({
 }) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [printers, setPrinters] = useState<LocalPrinter[]>([]);
+  const [printerName, setPrinterName] = useState("");
+  const [paperName, setPaperName] = useState("");
+  const [printerDetectionDone, setPrinterDetectionDone] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const [printMessage, setPrintMessage] = useState("");
+  const [printerServiceError, setPrinterServiceError] = useState("");
+  const [printerServiceUrl, setPrinterServiceUrl] = useState("/local-printers");
+  const [printerReload, setPrinterReload] = useState(0);
+  const [productionHosted, setProductionHosted] = useState(false);
+  const [previewViewport, setPreviewViewport] = useState({ width: 900, height: 650 });
+  const previewViewportRef = useRef<HTMLDivElement>(null);
   const { hasFeature, loading: featuresLoading } = useFeatures();
+  const { token, user } = useAuth();
   const receiptFormat = hasFeature("FAJAR_CLIENT_RECEIPT") ? "FAJAR_CLIENT" : "DEFAULT";
-  const fallbackPaperWidthMm = receiptFormat === "FAJAR_CLIENT" ? 48 : undefined;
   const fileName = `Struk-${String(receipt.receiptId || "transaksi").replace(/[^a-zA-Z0-9_-]/g, "-")}.pdf`;
+  const selectedPrinter = printers.find((printer) => printer.name === printerName) || null;
+  const selectedPaper = selectedPrinter?.receiptPaperSizes.find((paper) => paper.name === paperName)
+    || selectedPrinter?.recommendedPaper
+    || null;
+  // Long forms from narrow thermal printers describe paper capacity. Keep the
+  // receipt page at content height so 210/297/3276 mm forms add no blank tail.
+  const receiptPaperHeightMm = selectedPaper
+    && (selectedPaper.widthMm > 80 || selectedPaper.heightMm < 150)
+    ? selectedPaper.heightMm
+    : undefined;
+  const effectiveWidth = selectedPaper?.widthMm ?? (receiptFormat === "FAJAR_CLIENT" ? 48 : readReceiptPrintSettings().paperWidthMm);
+  const previewLayout = useMemo(
+    () => buildReceiptPreviewLayout(receipt, store, effectiveWidth, receiptFormat, receiptPaperHeightMm),
+    [receipt, store, effectiveWidth, receiptFormat, receiptPaperHeightMm],
+  );
+  // Size the paper from its width, then let tall receipts scroll. Fitting the
+  // entire roll into the viewport made 58 mm receipts look unnaturally tiny.
+  const previewScale = Math.max(2, Math.min(8, (previewViewport.width - 64) / previewLayout.paperWidthMm));
+  const previewPaperWidth = previewLayout.paperWidthMm * previewScale;
+  const previewPaperHeight = previewLayout.paperHeightMm * previewScale;
 
   useEffect(() => {
-    if (featuresLoading) return;
+    const element = previewViewportRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      setPreviewViewport({ width: entry.contentRect.width, height: entry.contentRect.height });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const endpoint = window.location.origin === PRODUCTION_APP_ORIGIN
+      ? LOCAL_PRINTER_BRIDGE_URL
+      : "/local-printers";
+    setProductionHosted(window.location.origin === PRODUCTION_APP_ORIGIN);
+    setPrinterServiceUrl(endpoint);
+    setPrinterDetectionDone(false);
+    setPrinterServiceError("");
+    fetch(endpoint, { cache: "no-store", mode: "cors", credentials: "omit" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Daftar printer lokal tidak tersedia.");
+        return response.json();
+      })
+      .then((result) => {
+        if (!active || !Array.isArray(result?.printers)) return;
+        const supported = (result.printers as LocalPrinter[]).filter((printer) => printer.receiptPaperSizes?.length);
+        setPrinters(supported);
+        if (supported.length === 0) {
+          setPrinterServiceError(result?.message || "Belum ada printer dengan ukuran kertas struk yang terdeteksi.");
+        }
+        const preferred = supported.find((printer) => printer.isDefault && printer.recommendedPaper) || supported[0];
+        if (preferred) {
+          setPrinterName(preferred.name);
+          setPaperName(preferred.recommendedPaper?.name || preferred.receiptPaperSizes[0]?.name || "");
+        }
+      })
+      .catch((reason: unknown) => {
+        if (active) {
+          setPrinters([]);
+          setPrinterServiceError(
+            `Tidak dapat terhubung ke layanan printer di komputer ini. Pastikan Portal Kasir RSI lokal berjalan dan izinkan akses jaringan lokal jika browser memintanya. ${reason instanceof Error ? reason.message : ""}`.trim(),
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setPrinterDetectionDone(true);
+      });
+
+    return () => { active = false; };
+  }, [printerReload]);
+
+  useEffect(() => {
+    if (featuresLoading || !printerDetectionDone) return;
     let active = true;
     let objectUrl: string | null = null;
     setPdfUrl(null);
     setError("");
-
-    createReceiptPdf(receipt, store, fallbackPaperWidthMm, receiptFormat)
+    createReceiptPdf(receipt, store, effectiveWidth, receiptFormat, receiptPaperHeightMm)
       .then((blob) => {
         objectUrl = URL.createObjectURL(blob);
         if (active) setPdfUrl(objectUrl);
@@ -37,18 +133,43 @@ export function ReceiptPdfPreview({
       .catch((reason: unknown) => {
         if (active) setError(reason instanceof Error ? reason.message : "PDF struk tidak dapat dibuat.");
       });
-
     return () => {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [receipt, store, fallbackPaperWidthMm, receiptFormat, featuresLoading]);
+  }, [receipt, store, receiptFormat, featuresLoading, printerDetectionDone, selectedPaper]);
 
-  function openBrowserPrintDialog() {
-    if (!pdfUrl) return;
-    // The PDF viewer uses the operating system's printer list and print services.
-    // This works from a hosted site without trying to enumerate printers on Vercel.
-    window.open(pdfUrl, "_blank", "noopener,noreferrer");
+  async function printToSelectedPrinter() {
+    if (!selectedPrinter || !selectedPaper) return;
+    setPrinting(true);
+    setPrintMessage("");
+    try {
+      const response = await fetch(printerServiceUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "omit",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          printerName: selectedPrinter.name,
+          paperSizeName: selectedPaper.name,
+          paperHeightMm: receiptPaperHeightMm,
+          receipt,
+          store,
+          receiptFormat,
+          tenantId: user?.tenantId,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Struk gagal dikirim ke printer.");
+      setPrintMessage(`Struk dikirim ke ${result.printer}. Panjang cetak ${result.receiptHeightMm} mm.`);
+    } catch (reason) {
+      setPrintMessage(reason instanceof Error ? reason.message : "Struk gagal dicetak.");
+    } finally {
+      setPrinting(false);
+    }
   }
 
   return (
@@ -58,39 +179,115 @@ export function ReceiptPdfPreview({
           <div className="mr-auto flex min-w-0 items-center gap-2">
             <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-teal-50 text-teal-700"><Printer size={18} /></div>
             <div className="min-w-0">
-              <h3 id="receipt-preview-title" className="truncate text-sm font-bold text-slate-950">Pratinjau PDF Struk</h3>
+              <h3 id="receipt-preview-title" className="truncate text-sm font-bold text-slate-950">Cetak Struk</h3>
               <p className="truncate text-xs text-slate-500">{fileName} · {receiptFormat === "FAJAR_CLIENT" ? "format khusus Toko Fajar" : "format struk standar"}</p>
             </div>
           </div>
-          {pdfUrl && (
-            <>
-              <a href={pdfUrl} download={fileName} className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-                <Download size={15} /> Unduh PDF
-              </a>
-              <button type="button" onClick={openBrowserPrintDialog} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800">
-                <Printer size={15} /> Buka dialog cetak
-              </button>
-            </>
-          )}
-          <button type="button" aria-label="Tutup pratinjau PDF" onClick={onClose} className="grid size-9 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900">
+          {pdfUrl && <a href={pdfUrl} download={fileName} className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+            <Download size={15} /> Unduh PDF
+          </a>}
+          <button type="button" onClick={() => void printToSelectedPrinter()} disabled={printing || !printerDetectionDone || !selectedPrinter || !selectedPaper} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
+            {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
+            {printing ? "Mengirim..." : "Print"}
+          </button>
+          <button type="button" aria-label="Tutup pengaturan cetak" onClick={onClose} className="grid size-9 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900">
             <X size={19} />
           </button>
         </header>
 
-        <div className="border-b border-slate-200 bg-white px-4 py-3 text-xs leading-relaxed text-slate-600 sm:px-5">
-          <p className="font-semibold text-slate-800">Pilih printer dari dialog cetak perangkat</p>
-          <p className="mt-1">Aplikasi yang berjalan di Vercel tidak dapat membaca daftar printer USB atau Bluetooth yang tersambung ke perangkat Anda. Tekan <strong>Buka dialog cetak</strong>, lalu pilih printer di penampil PDF.</p>
-          <p className="mt-1">Windows: pilih printer yang sudah terpasang. Android: pilih printer melalui layanan cetak atau aplikasi printer yang tersedia. iPhone/iPad: gunakan printer yang muncul melalui AirPrint atau layanan cetak iOS. Printer Bluetooth hanya dapat digunakan jika sistem operasi menyediakan akses cetaknya; browser tidak dapat tersambung langsung ke semua printer thermal.</p>
-          <p className="mt-1">Format khusus Toko Fajar menggunakan lebar cetak 48 mm untuk roll thermal 58 mm. Struk standar mengikuti lebar yang tersimpan di browser (default 80 mm). Di dialog cetak, pilih ukuran kertas printer dan gunakan opsi pas ke area cetak bila diperlukan.</p>
-        </div>
-
-        {pdfUrl ? (
-          <iframe title="Pratinjau PDF struk" src={pdfUrl} className="min-h-0 w-full flex-1 border-0 bg-slate-200" />
-        ) : error ? (
-          <div className="grid flex-1 place-items-center p-6 text-center text-sm text-rose-700">Gagal membuat pratinjau PDF. {error}</div>
+        {!printerDetectionDone ? (
+          <div className="border-b border-slate-200 bg-white px-4 py-3 text-sm text-slate-500 sm:px-5">
+            <span className="inline-flex items-center gap-2"><Loader2 size={15} className="animate-spin" /> Mendeteksi printer pada komputer ini...</span>
+          </div>
+        ) : printers.length > 0 ? (
+          <div className="grid gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:px-5">
+            <label className="block text-xs font-semibold text-slate-600">
+              Printer struk
+              <select value={printerName} onChange={(event) => {
+                const nextPrinter = printers.find((printer) => printer.name === event.target.value);
+                setPrinterName(event.target.value);
+                setPaperName(nextPrinter?.recommendedPaper?.name || nextPrinter?.receiptPaperSizes[0]?.name || "");
+                setPrintMessage("");
+              }} className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900">
+                {printers.map((printer) => <option key={printer.name} value={printer.name}>{printer.name}</option>)}
+              </select>
+            </label>
+            <label className="block text-xs font-semibold text-slate-600">
+              Ukuran yang didukung
+              <select value={paperName} onChange={(event) => { setPaperName(event.target.value); setPrintMessage(""); }} className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900">
+                {selectedPrinter?.receiptPaperSizes.map((paper) => <option key={paper.name} value={paper.name}>{paper.name}</option>)}
+              </select>
+            </label>
+            <p className="text-xs leading-relaxed text-slate-500 sm:col-span-2">
+              Preview mengikuti lebar kertas printer; margin dan skala cetak disesuaikan otomatis. Panjang cetak mengikuti isi struk, jadi pilihan roll 210/297 mm tidak menambahkan ruang kosong di bagian bawah.
+              {productionHosted && " Jika browser meminta izin akses jaringan lokal, pilih Izinkan agar struk dapat dikirim langsung ke printer komputer ini."}
+              {printMessage && <span role="status" className="ml-2 font-medium text-slate-700">{printMessage}</span>}
+            </p>
+          </div>
         ) : (
-          <div className="flex flex-1 items-center justify-center gap-2 text-sm text-slate-500"><Loader2 size={18} className="animate-spin" /> Menyiapkan pratinjau PDF...</div>
+          <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
+            <p role="status" className="min-w-0 flex-1 text-xs leading-relaxed text-amber-700">
+              {printerServiceError || "Printer struk belum terdeteksi."}
+              {productionHosted && " Pastikan aplikasi lokal Portal Kasir RSI berjalan di komputer kasir."}
+            </p>
+            <button type="button" onClick={() => setPrinterReload((value) => value + 1)} className="h-9 shrink-0 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+              Coba lagi
+            </button>
+            {pdfUrl && <a href={pdfUrl} target="_blank" rel="noopener noreferrer" className="h-9 shrink-0 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+              Cetak dari dialog perangkat
+            </a>}
+            {printMessage && <p role="status" className="w-full text-xs text-slate-600">{printMessage}</p>}
+          </div>
         )}
+
+        <div ref={previewViewportRef} className="min-h-0 w-full flex-1 overflow-auto bg-slate-200 p-4">
+            <div className="flex min-h-full min-w-full items-start justify-center py-2">
+              <div
+                role="img"
+                aria-label={`Pratinjau struk pada kertas ${previewLayout.paperWidthMm.toFixed(1)} x ${previewLayout.paperHeightMm.toFixed(1)} milimeter`}
+                className="shrink-0 overflow-hidden bg-white text-black shadow-lg ring-1 ring-black/10"
+                style={{
+                  width: `${previewPaperWidth}px`,
+                  height: `${previewPaperHeight}px`,
+                  padding: `${previewLayout.paddingMm * previewScale}px`,
+                  fontFamily: "'Courier New', Courier, monospace",
+                }}
+              >
+                {previewLayout.lines.map((line, index) => {
+                  const fontSizePx = (line.size || (previewLayout.paperWidthMm <= 62 ? (receiptFormat === "FAJAR_CLIENT" ? 8.5 : 8) : (receiptFormat === "FAJAR_CLIENT" ? 10.5 : 9))) * 0.3528 * previewScale;
+                  return (
+                    <div
+                      key={`${index}-${line.text}`}
+                      className="flex w-full items-center overflow-hidden"
+                      style={{
+                        height: `${line.heightMm * previewScale}px`,
+                        fontSize: `${fontSizePx}px`,
+                        lineHeight: 1,
+                        fontWeight: line.bold ? 700 : 400,
+                      }}
+                    >
+                      {line.divider ? (
+                        <div className="w-full border-t border-dashed border-black" />
+                      ) : line.rightText !== undefined ? (
+                        <div className="flex w-full min-w-0 items-center justify-between gap-1 whitespace-pre">
+                          <span className="min-w-0 truncate">{line.text}</span>
+                          <span className="shrink-0">{line.rightText}</span>
+                        </div>
+                      ) : (
+                        <span
+                          className="block w-full whitespace-pre"
+                          style={{ textAlign: line.align || "left" }}
+                        >
+                          {line.text}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+        </div>
+        {error && <p role="status" className="border-t border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700">PDF unduhan tidak dapat dibuat. {error}</p>}
       </section>
     </div>
   );
