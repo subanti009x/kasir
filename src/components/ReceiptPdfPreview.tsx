@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Loader2, Printer, X } from "lucide-react";
 import { buildReceiptPreviewLayout, createReceiptPdf, readReceiptPrintSettings, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
 import { useFeatures } from "@/lib/useFeatures";
@@ -13,9 +13,41 @@ type LocalPrinter = {
   receiptPaperSizes: ReceiptPaper[];
   recommendedPaper: ReceiptPaper | null;
 };
+type LocalPrinterResponse = { printers?: LocalPrinter[]; message?: string };
+type LoopbackPermissionState = PermissionState | "unsupported";
 
 const PRODUCTION_APP_ORIGIN = "https://portal-kasir-rsi.vercel.app";
 const LOCAL_PRINTER_BRIDGE_URL = "http://127.0.0.1:3001/local-printers";
+const LOOPBACK_DENIED_MESSAGE = "Akses printer lokal diblokir browser. Buka ikon di kiri alamat situs → Pengaturan situs → Apps on device atau Loopback network → Izinkan. Setelah itu muat ulang halaman dan tekan Coba Lagi / Izinkan Printer.";
+const LOOPBACK_PROMPT_MESSAGE = "Tekan Coba Lagi / Izinkan Printer untuk menghubungkan aplikasi ke layanan printer di komputer ini.";
+const LOOPBACK_RETRY_MESSAGE = "Tidak dapat terhubung ke layanan printer lokal. Pastikan Portal Kasir RSI lokal berjalan. Jika izin pernah ditolak, aktifkan Apps on device atau Loopback network di Pengaturan situs browser, lalu coba lagi.";
+
+async function getLoopbackPermissionState(): Promise<LoopbackPermissionState> {
+  if (!navigator.permissions?.query) return "unsupported";
+  try {
+    const status = await navigator.permissions.query(
+      { name: "loopback-network" } as unknown as PermissionDescriptor,
+    );
+    return status.state;
+  } catch {
+    // Browsers that do not expose this permission still get a user-initiated
+    // connection attempt, which can trigger their native permission prompt.
+    return "unsupported";
+  }
+}
+
+async function fetchLocalPrinterList(endpoint: string): Promise<LocalPrinterResponse> {
+  const requestOptions = {
+    cache: "no-store",
+    mode: "cors",
+    credentials: "omit",
+    ...(endpoint === LOCAL_PRINTER_BRIDGE_URL ? { targetAddressSpace: "loopback" } : {}),
+  } as RequestInit;
+  const response = await fetch(endpoint, requestOptions);
+  const result = await response.json().catch(() => ({})) as LocalPrinterResponse;
+  if (!response.ok) throw new Error(result.message || "Daftar printer lokal tidak tersedia.");
+  return result;
+}
 
 export function ReceiptPdfPreview({
   receipt,
@@ -36,8 +68,9 @@ export function ReceiptPdfPreview({
   const [printMessage, setPrintMessage] = useState("");
   const [printerServiceError, setPrinterServiceError] = useState("");
   const [printerServiceUrl, setPrinterServiceUrl] = useState("/local-printers");
-  const [printerReload, setPrinterReload] = useState(0);
   const [productionHosted, setProductionHosted] = useState(false);
+  const [localBridgeSupported, setLocalBridgeSupported] = useState(false);
+  const [loopbackPermissionState, setLoopbackPermissionState] = useState<LoopbackPermissionState>("unsupported");
   const [previewViewport, setPreviewViewport] = useState({ width: 900, height: 650 });
   const previewViewportRef = useRef<HTMLDivElement>(null);
   const { hasFeature, loading: featuresLoading } = useFeatures();
@@ -65,6 +98,20 @@ export function ReceiptPdfPreview({
   const previewPaperWidth = previewLayout.paperWidthMm * previewScale;
   const previewPaperHeight = previewLayout.paperHeightMm * previewScale;
 
+  const applyPrinterList = useCallback((result: LocalPrinterResponse) => {
+    const supported = (Array.isArray(result.printers) ? result.printers : [])
+      .filter((printer) => printer.receiptPaperSizes?.length);
+    setPrinters(supported);
+    const preferred = supported.find((printer) => printer.isDefault && printer.recommendedPaper) || supported[0];
+    if (preferred) {
+      setPrinterName(preferred.name);
+      setPaperName(preferred.recommendedPaper?.name || preferred.receiptPaperSizes[0]?.name || "");
+      setPrinterServiceError("");
+    } else {
+      setPrinterServiceError(result.message || "Belum ada printer dengan ukuran kertas struk yang terdeteksi.");
+    }
+  }, []);
+
   useEffect(() => {
     const element = previewViewportRef.current;
     if (!element) return;
@@ -78,48 +125,67 @@ export function ReceiptPdfPreview({
 
   useEffect(() => {
     let active = true;
-    const endpoint = window.location.origin === PRODUCTION_APP_ORIGIN
+    const hosted = window.location.origin === PRODUCTION_APP_ORIGIN;
+    const windowsBrowser = /Windows/i.test(navigator.userAgent);
+    const endpoint = hosted
       ? LOCAL_PRINTER_BRIDGE_URL
       : "/local-printers";
-    setProductionHosted(window.location.origin === PRODUCTION_APP_ORIGIN);
+    setProductionHosted(hosted);
+    setLocalBridgeSupported(windowsBrowser);
     setPrinterServiceUrl(endpoint);
     setPrinterDetectionDone(false);
     setPrinterServiceError("");
-    fetch(endpoint, { cache: "no-store", mode: "cors", credentials: "omit" })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Daftar printer lokal tidak tersedia.");
-        return response.json();
-      })
-      .then((result) => {
-        if (!active || !Array.isArray(result?.printers)) return;
-        const supported = (result.printers as LocalPrinter[]).filter((printer) => printer.receiptPaperSizes?.length);
-        setPrinters(supported);
-        if (supported.length === 0) {
-          setPrinterServiceError(result?.message || "Belum ada printer dengan ukuran kertas struk yang terdeteksi.");
-        }
-        const preferred = supported.find((printer) => printer.isDefault && printer.recommendedPaper) || supported[0];
-        if (preferred) {
-          setPrinterName(preferred.name);
-          setPaperName(preferred.recommendedPaper?.name || preferred.receiptPaperSizes[0]?.name || "");
-        }
-      })
-      .catch((reason: unknown) => {
-        if (active) {
+    setPrinters([]);
+
+    if (!windowsBrowser && hosted) {
+      setPrinterServiceError("Cetak langsung printer lokal tersedia di Windows. Di Android atau iPhone/iPad, gunakan Cetak dari dialog perangkat agar printer yang didukung sistem operasi dapat dipilih.");
+      setPrinterDetectionDone(true);
+      return () => { active = false; };
+    }
+
+    const loadPrinters = () => {
+      void fetchLocalPrinterList(endpoint)
+        .then((result) => {
+          if (active) applyPrinterList(result);
+        })
+        .catch(async (reason: unknown) => {
+          if (!active) return;
+          const permission = hosted ? await getLoopbackPermissionState() : "unsupported";
+          if (!active) return;
+          setLoopbackPermissionState(permission);
           setPrinters([]);
-          setPrinterServiceError(
-            `Tidak dapat terhubung ke layanan printer di komputer ini. Pastikan Portal Kasir RSI lokal berjalan dan izinkan akses jaringan lokal jika browser memintanya. ${reason instanceof Error ? reason.message : ""}`.trim(),
-          );
+          setPrinterServiceError(permission === "denied"
+            ? LOOPBACK_DENIED_MESSAGE
+            : `${LOOPBACK_RETRY_MESSAGE} ${reason instanceof Error ? reason.message : ""}`.trim());
+        })
+        .finally(() => {
+          if (active) setPrinterDetectionDone(true);
+        });
+    };
+
+    if (hosted && !windowsBrowser) {
+      setPrinterDetectionDone(true);
+    } else if (hosted) {
+      void getLoopbackPermissionState().then((permission) => {
+        if (!active) return;
+        setLoopbackPermissionState(permission);
+        if (permission === "granted") {
+          loadPrinters();
+        } else {
+          setPrinterServiceError(permission === "denied" ? LOOPBACK_DENIED_MESSAGE : LOOPBACK_PROMPT_MESSAGE);
+          setPrinterDetectionDone(true);
         }
-      })
-      .finally(() => {
-        if (active) setPrinterDetectionDone(true);
       });
+    } else {
+      // Same-origin local development does not need a browser permission prompt.
+      loadPrinters();
+    }
 
     return () => { active = false; };
-  }, [printerReload]);
+  }, [applyPrinterList]);
 
   useEffect(() => {
-    if (featuresLoading || !printerDetectionDone) return;
+    if (featuresLoading) return;
     let active = true;
     let objectUrl: string | null = null;
     setPdfUrl(null);
@@ -137,17 +203,44 @@ export function ReceiptPdfPreview({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [receipt, store, receiptFormat, featuresLoading, printerDetectionDone, selectedPaper]);
+  }, [receipt, store, receiptFormat, featuresLoading, effectiveWidth, receiptPaperHeightMm]);
+
+  async function requestPrinterAccessAgain() {
+    if (!localBridgeSupported) return;
+    setPrinterDetectionDone(false);
+    setPrinterServiceError("");
+    setPrintMessage("");
+
+    try {
+      // Start the loopback request directly from the button click. Chromium can
+      // show its native permission prompt only for this explicit user action.
+      const result = await fetchLocalPrinterList(printerServiceUrl);
+      applyPrinterList(result);
+      if (productionHosted) setLoopbackPermissionState(await getLoopbackPermissionState());
+    } catch (reason) {
+      const permission = productionHosted ? await getLoopbackPermissionState() : "unsupported";
+      setLoopbackPermissionState(permission);
+      setPrinters([]);
+      setPrinterName("");
+      setPaperName("");
+      setPrinterServiceError(permission === "denied"
+        ? LOOPBACK_DENIED_MESSAGE
+        : `${LOOPBACK_RETRY_MESSAGE} ${reason instanceof Error ? reason.message : ""}`.trim());
+    } finally {
+      setPrinterDetectionDone(true);
+    }
+  }
 
   async function printToSelectedPrinter() {
     if (!selectedPrinter || !selectedPaper) return;
     setPrinting(true);
     setPrintMessage("");
     try {
-      const response = await fetch(printerServiceUrl, {
+      const printRequestOptions = {
         method: "POST",
         mode: "cors",
         credentials: "omit",
+        ...(printerServiceUrl === LOCAL_PRINTER_BRIDGE_URL ? { targetAddressSpace: "loopback" } : {}),
         headers: {
           "Content-Type": "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -161,7 +254,8 @@ export function ReceiptPdfPreview({
           receiptFormat,
           tenantId: user?.tenantId,
         }),
-      });
+      } as RequestInit;
+      const response = await fetch(printerServiceUrl, printRequestOptions);
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || "Struk gagal dikirim ke printer.");
       setPrintMessage(`Struk dikirim ke ${result.printer}. Panjang cetak ${result.receiptHeightMm} mm.`);
@@ -228,11 +322,11 @@ export function ReceiptPdfPreview({
           <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
             <p role="status" className="min-w-0 flex-1 text-xs leading-relaxed text-amber-700">
               {printerServiceError || "Printer struk belum terdeteksi."}
-              {productionHosted && " Pastikan aplikasi lokal Portal Kasir RSI berjalan di komputer kasir."}
+              {productionHosted && localBridgeSupported && loopbackPermissionState !== "denied" && " Pastikan aplikasi lokal Portal Kasir RSI berjalan di komputer kasir."}
             </p>
-            <button type="button" onClick={() => setPrinterReload((value) => value + 1)} className="h-9 shrink-0 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-              Coba lagi
-            </button>
+            {localBridgeSupported && <button type="button" onClick={() => void requestPrinterAccessAgain()} disabled={!printerDetectionDone} className="h-9 shrink-0 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60">
+              {!printerDetectionDone ? "Menghubungkan..." : "Coba Lagi / Izinkan Printer"}
+            </button>}
             {pdfUrl && <a href={pdfUrl} target="_blank" rel="noopener noreferrer" className="h-9 shrink-0 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
               Cetak dari dialog perangkat
             </a>}
