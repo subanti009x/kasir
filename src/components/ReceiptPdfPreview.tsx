@@ -456,12 +456,13 @@ export function ReceiptPdfPreview({
       setBluetoothError("Printer belum terhubung. Pilih printer dan tekan Connect terlebih dahulu.");
       return;
     }
+    const targetPrinterName = printer.kind === "ble" ? printer.device.name || "printer BLE" : printer.name;
     setPrinting(true);
     setBluetoothError("");
-    setPrintMessage("");
+    setPrintMessage(`Struk dikirim ke ${targetPrinterName}.`);
     try {
       await sendReceiptToBluetoothPrinter(printer, previewLayout);
-      setPrintMessage(`Struk berhasil dikirim ke ${printer.kind === "ble" ? printer.device.name || "printer BLE" : printer.name}.`);
+      setPrintMessage(`Struk dikirim ke ${targetPrinterName}.`);
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "Struk gagal dikirim ke printer Bluetooth.";
       setBluetoothError(message);
@@ -526,7 +527,7 @@ export function ReceiptPdfPreview({
   async function printToSelectedPrinter() {
     if (!selectedPrinter || !selectedPaper) return;
     setPrinting(true);
-    setPrintMessage("");
+    setPrintMessage(`Struk dikirim ke ${selectedPrinter.name}.`);
     try {
       const printRequestOptions = {
         method: "POST",
@@ -550,7 +551,7 @@ export function ReceiptPdfPreview({
       const response = await fetch(printerServiceUrl, printRequestOptions);
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || "Struk gagal dikirim ke printer.");
-      setPrintMessage(`Struk dikirim ke ${result.printer}. Panjang cetak ${result.receiptHeightMm} mm.`);
+      setPrintMessage(`Struk dikirim ke ${result.printer || selectedPrinter.name}.`);
     } catch (reason) {
       setPrintMessage(reason instanceof Error ? reason.message : "Struk gagal dicetak.");
     } finally {
@@ -708,11 +709,7 @@ export function ReceiptPdfPreview({
                 {selectedPrinter?.receiptPaperSizes.map((paper) => <option key={paper.name} value={paper.name}>{paper.name}</option>)}
               </select>
             </label>
-            <p className="text-xs leading-relaxed text-slate-500 sm:col-span-2">
-              Preview mengikuti lebar kertas printer; margin dan skala cetak disesuaikan otomatis. Panjang cetak mengikuti isi struk, jadi pilihan roll 210/297 mm tidak menambahkan ruang kosong di bagian bawah.
-              {productionHosted && " Jika browser meminta izin akses jaringan lokal, pilih Izinkan agar struk dapat dikirim langsung ke printer komputer ini."}
-              {printMessage && <span role="status" className="ml-2 font-medium text-slate-700">{printMessage}</span>}
-            </p>
+            {printMessage && <p role="status" className="text-xs font-medium text-slate-700 sm:col-span-2">{printMessage}</p>}
           </div>
         ) : (
           <div className="flex flex-col items-stretch gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
