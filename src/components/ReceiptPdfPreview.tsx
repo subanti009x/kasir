@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, Loader2, Printer, X } from "lucide-react";
+import { Download, Loader2, Printer, Share2, X } from "lucide-react";
 import { buildReceiptPreviewLayout, buildReceiptPrintHTML, createReceiptPdf, readReceiptPrintSettings, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
 import { useFeatures } from "@/lib/useFeatures";
 import { useAuth } from "@/lib/auth";
@@ -32,11 +32,11 @@ const LOOPBACK_RETRY_MESSAGE = "Tidak dapat terhubung ke layanan printer lokal. 
 
 function getDevicePrintGuidance(userAgent: string, platform: string, maxTouchPoints: number): string {
   if (/android/i.test(userAgent)) {
-    return "Browser Android tidak bisa membaca daftar printer Bluetooth yang dipasangkan. Tombol cetak membuka dialog perangkat agar Anda dapat memilih layanan cetak yang mendukung printer.";
+    return "Portal Kasir tidak dapat membaca koneksi Bluetooth di aplikasi RTPrinter/PrintLabel. Ketuk Bagikan PDF, lalu pilih aplikasi printer tersebut agar aplikasi itu mengirim struk ke printer yang sudah tersambung.";
   }
   const isAppleMobile = /iphone|ipad|ipod/i.test(userAgent) || (/mac/i.test(platform) && maxTouchPoints > 1);
   if (isAppleMobile) {
-    return "Safari iPhone/iPad tidak menyediakan akses Bluetooth langsung. Tombol cetak membuka alur cetak perangkat; pilih AirPrint atau aplikasi printer yang kompatibel.";
+    return "Safari iPhone/iPad tidak dapat memakai koneksi Bluetooth milik aplikasi lain. Ketuk Bagikan PDF, lalu pilih RTPrinter/PrintLabel agar aplikasi tersebut mencetak ke printer yang sudah tersambung.";
   }
   return "Browser ini tidak menyediakan akses langsung ke printer lokal. Buka struk lalu pilih printer melalui dialog cetak perangkat.";
 }
@@ -119,6 +119,9 @@ export function ReceiptPdfPreview({
   onClose: () => void;
 }) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
+  const [mobileDevice, setMobileDevice] = useState(false);
+  const [shareFileSupported, setShareFileSupported] = useState(false);
   const [error, setError] = useState("");
   const [printers, setPrinters] = useState<LocalPrinter[]>([]);
   const [printerName, setPrinterName] = useState("");
@@ -200,6 +203,8 @@ export function ReceiptPdfPreview({
     let active = true;
     const hosted = window.location.origin === PRODUCTION_APP_ORIGIN;
     const windowsBrowser = /Windows/i.test(navigator.userAgent);
+    const mobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent)
+      || (/mac/i.test(navigator.platform) && navigator.maxTouchPoints > 1);
     const endpoint = hosted
       ? LOCAL_PRINTER_BRIDGE_URL
       : "/local-printers";
@@ -208,6 +213,7 @@ export function ReceiptPdfPreview({
     setPrinterCacheChecked(true);
     setProductionHosted(hosted);
     setLocalBridgeSupported(windowsBrowser);
+    setMobileDevice(mobile);
     setPrinterServiceUrl(endpoint);
     setPrinterDetectionDone(hasCachedPrinter);
     setPrinterServiceError("");
@@ -287,11 +293,16 @@ export function ReceiptPdfPreview({
     let active = true;
     let objectUrl: string | null = null;
     setPdfUrl(null);
+    setPdfBlob(null);
+    setShareFileSupported(false);
     setError("");
     createReceiptPdf(receipt, store, effectiveWidth, receiptFormat, receiptPaperHeightMm)
       .then((blob) => {
         objectUrl = URL.createObjectURL(blob);
-        if (active) setPdfUrl(objectUrl);
+        if (active) {
+          setPdfUrl(objectUrl);
+          setPdfBlob(blob);
+        }
         else URL.revokeObjectURL(objectUrl);
       })
       .catch((reason: unknown) => {
@@ -302,6 +313,24 @@ export function ReceiptPdfPreview({
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [receipt, store, receiptFormat, featuresLoading, effectiveWidth, receiptPaperHeightMm]);
+
+  useEffect(() => {
+    if (!mobileDevice || !pdfBlob || typeof File === "undefined" || typeof navigator === "undefined") {
+      setShareFileSupported(false);
+      return;
+    }
+
+    try {
+      const file = new File([pdfBlob], fileName, { type: "application/pdf" });
+      setShareFileSupported(
+        typeof navigator.share === "function"
+          && typeof navigator.canShare === "function"
+          && navigator.canShare({ files: [file] }),
+      );
+    } catch {
+      setShareFileSupported(false);
+    }
+  }, [mobileDevice, pdfBlob, fileName]);
 
   async function requestPrinterAccessAgain() {
     if (!localBridgeSupported) return;
@@ -364,6 +393,29 @@ export function ReceiptPdfPreview({
     }
   }
 
+  async function shareReceiptWithPrinterApp() {
+    if (!pdfBlob) {
+      setPrintMessage("PDF struk masih disiapkan. Coba lagi sebentar.");
+      return;
+    }
+
+    setPrintMessage("");
+    try {
+      const file = new File([pdfBlob], fileName, { type: "application/pdf" });
+      const shareData: ShareData = { files: [file], title: `Struk ${receipt.receiptId || "transaksi"}` };
+      if (typeof navigator.share !== "function" || typeof navigator.canShare !== "function" || !navigator.canShare(shareData)) {
+        setPrintMessage("Browser ini belum mendukung berbagi PDF langsung. Unduh struk, lalu buka atau bagikan file PDF ke RTPrinter/PrintLabel.");
+        return;
+      }
+
+      await navigator.share(shareData);
+      setPrintMessage("PDF sudah diserahkan ke menu berbagi. Lanjutkan proses cetak di aplikasi printer yang dipilih.");
+    } catch (reason) {
+      if (reason instanceof Error && reason.name === "AbortError") return;
+      setPrintMessage("PDF belum berhasil dibagikan. Unduh struk, lalu buka atau bagikan file PDF ke RTPrinter/PrintLabel.");
+    }
+  }
+
   function printFromDeviceDialog() {
     setPrintMessage("");
     const printWindow = window.open("", "_blank");
@@ -406,6 +458,9 @@ export function ReceiptPdfPreview({
           {pdfUrl && <a href={pdfUrl} download={fileName} className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
             <Download size={15} /> Unduh PDF
           </a>}
+          {mobileDevice && shareFileSupported && <button type="button" onClick={() => void shareReceiptWithPrinterApp()} disabled={!pdfBlob} className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-50">
+            <Share2 size={15} /> Bagikan PDF
+          </button>}
           {localBridgeSupported ? (
             <button type="button" onClick={() => void printToSelectedPrinter()} disabled={printing || !printerDetectionDone || !selectedPrinter || !selectedPaper} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
               {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
@@ -464,12 +519,20 @@ export function ReceiptPdfPreview({
               {printerServiceError || "Printer struk belum terdeteksi."}
               {productionHosted && localBridgeSupported && loopbackPermissionState !== "denied" && " Pastikan aplikasi lokal Portal Kasir RSI berjalan di komputer kasir."}
             </p>
+            {mobileDevice && <p className="w-full text-xs leading-relaxed text-slate-600">
+              {shareFileSupported
+                ? "Pilih Bagikan PDF, lalu pilih RTPrinter/PrintLabel jika tersedia di menu berbagi. Koneksi Bluetooth dan status Connected dikelola oleh aplikasi printer. Jika aplikasinya tidak muncul, unduh PDF lalu impor dari aplikasi printer."
+                : "Untuk menggunakan printer yang tersambung di RTPrinter/PrintLabel, unduh PDF lalu buka atau bagikan file tersebut ke aplikasi printer."}
+            </p>}
             <div className="flex flex-wrap items-center gap-2">
+              {mobileDevice && shareFileSupported && <button type="button" onClick={() => void shareReceiptWithPrinterApp()} disabled={!pdfBlob} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-50">
+                <Share2 size={15} /> Bagikan PDF ke aplikasi printer
+              </button>}
               {localBridgeSupported && <button type="button" onClick={() => void requestPrinterAccessAgain()} disabled={!printerDetectionDone} className="h-10 shrink-0 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60">
                 {!printerDetectionDone ? "Menghubungkan..." : "Coba Lagi / Izinkan Printer"}
               </button>}
-              {!localBridgeSupported && <button type="button" onClick={printFromDeviceDialog} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-                <Printer size={15} /> Coba Lagi / Izinkan Printer
+              {!localBridgeSupported && !mobileDevice && <button type="button" onClick={printFromDeviceDialog} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                <Printer size={15} /> Buka dialog cetak
               </button>}
             </div>
             {printMessage && <p role="status" className="w-full text-xs text-slate-600">{printMessage}</p>}
