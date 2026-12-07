@@ -374,13 +374,6 @@ async function writeReceiptPrinterBytes(printer: ConnectedReceiptPrinter, comman
   }
 }
 
-export async function testReceiptPrinterConnection(printer: ConnectedReceiptPrinter): Promise<void> {
-  const sample = new TextEncoder().encode(
-    "\x1b@PORTAL KASIR RSI\r\nUJI KONEKSI PRINTER\r\nJika tulisan ini tercetak, printer menerima data.\r\n\r\n\r\n",
-  );
-  await writeReceiptPrinterBytes(printer, sample);
-}
-
 export async function sendReceiptToBluetoothPrinter(
   printer: ConnectedReceiptPrinter,
   layout: ReceiptPreviewLayout,

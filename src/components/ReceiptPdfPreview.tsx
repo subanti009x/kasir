@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bluetooth, CheckCircle2, Download, Loader2, Printer, X } from "lucide-react";
 import { buildReceiptPreviewLayout, buildReceiptPrintHTML, createReceiptPdf, readReceiptPrintSettings, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
-import { connectClassicBluetoothPrinter, connectReceiptBluetoothPrinter, connectSelectedReceiptPrinter, disconnectReceiptPrinter, getPreviouslyAuthorizedClassicPrinters, getPreviouslyAuthorizedReceiptPrinters, isWebBluetoothAvailable, isWebSerialBluetoothAvailable, selectClassicBluetoothPrinter, selectReceiptBluetoothPrinter, sendReceiptToBluetoothPrinter, testReceiptPrinterConnection, type ConnectedReceiptPrinter, type SelectedReceiptPrinter } from "@/lib/webBluetoothReceiptPrinter";
+import { connectClassicBluetoothPrinter, connectReceiptBluetoothPrinter, connectSelectedReceiptPrinter, disconnectReceiptPrinter, getPreviouslyAuthorizedClassicPrinters, getPreviouslyAuthorizedReceiptPrinters, isWebBluetoothAvailable, isWebSerialBluetoothAvailable, selectClassicBluetoothPrinter, selectReceiptBluetoothPrinter, sendReceiptToBluetoothPrinter, type ConnectedReceiptPrinter, type SelectedReceiptPrinter } from "@/lib/webBluetoothReceiptPrinter";
 import { useFeatures } from "@/lib/useFeatures";
 import { useAuth } from "@/lib/auth";
 
@@ -28,7 +28,6 @@ const LOCAL_PRINTER_BRIDGE_URL = "http://127.0.0.1:3001/local-printers";
 const PRINTER_CACHE_KEY = "portal-kasir-receipt-printers-v1";
 const PRINTER_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const BLUETOOTH_DEVICE_CACHE_KEY = "portal-kasir-receipt-ble-device-v1";
-const BLUETOOTH_READY_CACHE_KEY = "portal-kasir-receipt-ble-ready-v1";
 const LOOPBACK_DENIED_MESSAGE = "Akses printer lokal diblokir browser. Buka ikon di kiri alamat situs → Pengaturan situs → Apps on device atau Loopback network → Izinkan. Setelah itu muat ulang halaman dan tekan Coba Lagi / Izinkan Printer.";
 const LOOPBACK_PROMPT_MESSAGE = "Tekan Coba Lagi / Izinkan Printer untuk menghubungkan aplikasi ke layanan printer di komputer ini.";
 const LOOPBACK_RETRY_MESSAGE = "Tidak dapat terhubung ke layanan printer lokal. Pastikan Portal Kasir RSI lokal berjalan. Jika izin pernah ditolak, aktifkan Apps on device atau Loopback network di Pengaturan situs browser, lalu coba lagi.";
@@ -147,9 +146,6 @@ export function ReceiptPdfPreview({
   const [bluetoothConnected, setBluetoothConnected] = useState(false);
   const [bluetoothTransport, setBluetoothTransport] = useState<"serial" | "ble">("serial");
   const [pendingBluetoothPrinter, setPendingBluetoothPrinter] = useState<SelectedReceiptPrinter | null>(null);
-  const [bluetoothPrinterType, setBluetoothPrinterType] = useState<"unknown" | "thermal-escpos" | "other">("unknown");
-  const [bluetoothTestSent, setBluetoothTestSent] = useState(false);
-  const [bluetoothTestConfirmed, setBluetoothTestConfirmed] = useState(false);
   const [bluetoothBusy, setBluetoothBusy] = useState(false);
   const [bluetoothError, setBluetoothError] = useState("");
   const [loopbackPermissionState, setLoopbackPermissionState] = useState<LoopbackPermissionState>("unsupported");
@@ -161,7 +157,6 @@ export function ReceiptPdfPreview({
   const bluetoothDisconnectListenerRef = useRef<(() => void) | null>(null);
   const { hasFeature, loading: featuresLoading } = useFeatures();
   const { token, user } = useAuth();
-  const bluetoothReady = bluetoothConnected && bluetoothPrinterType === "thermal-escpos" && bluetoothTestSent && bluetoothTestConfirmed;
   const receiptFormat = hasFeature("FAJAR_CLIENT_RECEIPT") ? "FAJAR_CLIENT" : "DEFAULT";
   const fileName = `Struk-${String(receipt.receiptId || "transaksi").replace(/[^a-zA-Z0-9_-]/g, "-")}.pdf`;
   const selectedPrinter = printers.find((printer) => printer.name === printerName) || null;
@@ -192,9 +187,6 @@ export function ReceiptPdfPreview({
       if (bluetoothPrinterRef.current !== printer) return;
       bluetoothPrinterRef.current = null;
       setBluetoothConnected(false);
-      setBluetoothTestSent(false);
-      setBluetoothTestConfirmed(false);
-      try { sessionStorage.removeItem(BLUETOOTH_READY_CACHE_KEY); } catch { /* optional session cache */ }
       setBluetoothError("Koneksi printer terputus. Tekan Pairing Devices untuk memilih dan menyambungkan kembali.");
     };
     bluetoothDisconnectListenerRef.current = onDisconnected;
@@ -360,12 +352,9 @@ export function ReceiptPdfPreview({
         bluetoothPrinterRef.current = printer;
         setBluetoothDeviceName(printer.kind === "ble" ? (printer.device.name || "Printer BLE") : printer.name);
         setBluetoothConnected(true);
-        const previouslyConfirmed = sessionStorage.getItem(BLUETOOTH_READY_CACHE_KEY) === saved;
-        setBluetoothPrinterType(previouslyConfirmed ? "thermal-escpos" : "unknown");
-        setBluetoothTestSent(previouslyConfirmed);
-        setBluetoothTestConfirmed(previouslyConfirmed);
         setPendingBluetoothPrinter(null);
         watchPrinterConnection(printer);
+        setPrintMessage("Printer tersambung. Tekan Print untuk mencetak struk sesuai preview.");
       } catch {
         // Do not show a repeated detection notice. The user can reconnect from the button.
       }
@@ -403,14 +392,10 @@ export function ReceiptPdfPreview({
       bluetoothPrinterRef.current = null;
       bluetoothDisconnectListenerRef.current = null;
       setBluetoothConnected(false);
-      setBluetoothTestSent(false);
-      setBluetoothTestConfirmed(false);
-      setBluetoothPrinterType("unknown");
       setPendingBluetoothPrinter(selection);
       setBluetoothDeviceName(selection.kind === "ble" ? (selection.device.name || "Printer BLE") : selection.name);
       try {
         sessionStorage.removeItem(BLUETOOTH_DEVICE_CACHE_KEY);
-        sessionStorage.removeItem(BLUETOOTH_READY_CACHE_KEY);
       } catch { /* optional session cache */ }
       setPrintMessage("Perangkat dipilih. Tekan Connect untuk membuka koneksi printer.");
     } catch (reason) {
@@ -434,59 +419,18 @@ export function ReceiptPdfPreview({
       const name = printer.kind === "ble" ? (printer.device.name || "Printer BLE") : printer.name;
       setBluetoothDeviceName(name);
       setBluetoothConnected(true);
-      setBluetoothTestSent(false);
-      setBluetoothTestConfirmed(false);
-      setBluetoothPrinterType("unknown");
       const selectedKey = printer.kind === "ble" ? `ble:${printer.device.id}` : "serial";
       try {
         sessionStorage.setItem(BLUETOOTH_DEVICE_CACHE_KEY, selectedKey);
-        sessionStorage.removeItem(BLUETOOTH_READY_CACHE_KEY);
       } catch { /* optional session cache */ }
       watchPrinterConnection(printer);
-      setPrintMessage(`Koneksi ${name} terbuka. Lanjutkan dengan Uji Koneksi Printer.`);
+      setPrintMessage(`Printer ${name} tersambung. Tekan Print untuk mencetak struk sesuai preview.`);
     } catch (reason) {
       setBluetoothConnected(false);
       setBluetoothError(reason instanceof Error ? reason.message : "Printer Bluetooth tidak dapat dihubungkan.");
     } finally {
       setBluetoothBusy(false);
     }
-  }
-
-  async function runBluetoothConnectionTest() {
-    const printer = bluetoothPrinterRef.current;
-    if (!printer) {
-      setBluetoothConnected(false);
-      setBluetoothError("Hubungkan printer Bluetooth terlebih dahulu.");
-      return;
-    }
-    setBluetoothBusy(true);
-    setBluetoothError("");
-    setBluetoothTestSent(false);
-    setBluetoothTestConfirmed(false);
-    try { sessionStorage.removeItem(BLUETOOTH_READY_CACHE_KEY); } catch { /* optional session cache */ }
-    try {
-      await testReceiptPrinterConnection(printer);
-      setBluetoothTestSent(true);
-      setPrintMessage("Perintah uji sudah dikirim. Periksa apakah tulisan UJI KONEKSI PRINTER keluar dari printer.");
-    } catch (reason) {
-      setBluetoothError(reason instanceof Error ? reason.message : "Uji koneksi printer gagal.");
-    } finally {
-      setBluetoothBusy(false);
-    }
-  }
-
-  function confirmBluetoothTest(confirmed: boolean) {
-    setBluetoothTestConfirmed(confirmed);
-    const readyKey = bluetoothPrinterRef.current?.kind === "ble"
-      ? `ble:${bluetoothPrinterRef.current.device.id}`
-      : bluetoothPrinterRef.current ? "serial" : "";
-    try {
-      if (confirmed && bluetoothTestSent && bluetoothPrinterType === "thermal-escpos" && readyKey) {
-        sessionStorage.setItem(BLUETOOTH_READY_CACHE_KEY, readyKey);
-      } else {
-        sessionStorage.removeItem(BLUETOOTH_READY_CACHE_KEY);
-      }
-    } catch { /* optional session cache */ }
   }
 
   async function disconnectBluetoothPrinter() {
@@ -498,11 +442,8 @@ export function ReceiptPdfPreview({
     bluetoothPrinterRef.current = null;
     bluetoothDisconnectListenerRef.current = null;
     try { sessionStorage.removeItem(BLUETOOTH_DEVICE_CACHE_KEY); } catch { /* optional session cache */ }
-    try { sessionStorage.removeItem(BLUETOOTH_READY_CACHE_KEY); } catch { /* optional session cache */ }
     setBluetoothConnected(false);
     setPendingBluetoothPrinter(null);
-    setBluetoothTestSent(false);
-    setBluetoothTestConfirmed(false);
     setBluetoothDeviceName("");
     setBluetoothError("");
     setPrintMessage("Printer diputus dari Portal Kasir.");
@@ -510,9 +451,9 @@ export function ReceiptPdfPreview({
 
   async function printToBluetoothPrinter() {
     const printer = bluetoothPrinterRef.current;
-    if (!printer || !bluetoothReady) {
+    if (!printer || !bluetoothConnected) {
       setBluetoothConnected(false);
-      setBluetoothError("Selesaikan uji koneksi dan konfirmasi printer thermal ESC/POS terlebih dahulu.");
+      setBluetoothError("Printer belum terhubung. Pilih printer dan tekan Connect terlebih dahulu.");
       return;
     }
     setPrinting(true);
@@ -527,9 +468,6 @@ export function ReceiptPdfPreview({
       setPrintMessage("");
       if ((printer.kind === "ble" && !printer.device.gatt?.connected) || (printer.kind === "serial" && !printer.port.writable)) {
         setBluetoothConnected(false);
-        setBluetoothTestSent(false);
-        setBluetoothTestConfirmed(false);
-        try { sessionStorage.removeItem(BLUETOOTH_READY_CACHE_KEY); } catch { /* optional session cache */ }
       }
     } finally {
       setPrinting(false);
@@ -668,7 +606,7 @@ export function ReceiptPdfPreview({
               {printing ? "Mengirim..." : "Print"}
             </button>
           ) : mobileDevice && (webBluetoothAvailable || webSerialAvailable) ? (
-            <button type="button" onClick={() => void printToBluetoothPrinter()} disabled={printing || !bluetoothReady} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
+            <button type="button" onClick={() => void printToBluetoothPrinter()} disabled={printing || !bluetoothConnected} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
               {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
               {printing ? "Mengirim..." : "Print"}
             </button>
@@ -686,14 +624,12 @@ export function ReceiptPdfPreview({
           <div className="grid gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:px-5">
             <div className="min-w-0">
               <p className="inline-flex items-center gap-2 text-sm font-semibold text-slate-800">
-                {bluetoothReady ? <CheckCircle2 size={16} className="text-teal-700" /> : <Bluetooth size={16} className={bluetoothConnected ? "text-amber-600" : "text-slate-500"} />}
-                {bluetoothReady
-                  ? `Siap print: ${bluetoothDeviceName}`
-                  : bluetoothConnected
-                    ? `Terhubung, perlu uji: ${bluetoothDeviceName}`
-                    : pendingBluetoothPrinter
-                      ? `Perangkat dipilih: ${bluetoothDeviceName}`
-                      : "Printer Bluetooth belum dipilih"}
+                {bluetoothConnected ? <CheckCircle2 size={16} className="text-teal-700" /> : <Bluetooth size={16} className="text-slate-500" />}
+                {bluetoothConnected
+                  ? `Terhubung dan siap print: ${bluetoothDeviceName}`
+                  : pendingBluetoothPrinter
+                    ? `Perangkat dipilih: ${bluetoothDeviceName}`
+                    : "Printer Bluetooth belum dipilih"}
               </p>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
                 {webSerialAvailable || webBluetoothAvailable
@@ -719,31 +655,9 @@ export function ReceiptPdfPreview({
             </label>}
             <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
               {bluetoothConnected ? (
-                <>
-                  <button type="button" onClick={disconnectBluetoothPrinter} disabled={bluetoothBusy || printing} className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                    Putuskan
-                  </button>
-                  <label className="block min-w-56 text-xs font-semibold text-slate-600">
-                    Konfirmasi jenis printer
-                    <select value={bluetoothPrinterType} onChange={(event) => {
-                      setBluetoothPrinterType(event.target.value as "unknown" | "thermal-escpos" | "other");
-                      setBluetoothTestConfirmed(false);
-                      try { sessionStorage.removeItem(BLUETOOTH_READY_CACHE_KEY); } catch { /* optional session cache */ }
-                    }} disabled={bluetoothBusy} className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900">
-                      <option value="unknown">Pilih jenis printer</option>
-                      <option value="thermal-escpos">Printer thermal dengan ESC/POS</option>
-                      <option value="other">Jenis lain / belum diketahui</option>
-                    </select>
-                  </label>
-                  <button type="button" onClick={() => void runBluetoothConnectionTest()} disabled={bluetoothBusy || printing} className="inline-flex h-10 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
-                    {bluetoothBusy ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
-                    {bluetoothBusy ? "Mengirim uji..." : "Uji Koneksi Printer"}
-                  </button>
-                  <label className="flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 px-3 text-xs text-slate-700">
-                    <input type="checkbox" checked={bluetoothTestConfirmed} onChange={(event) => confirmBluetoothTest(event.target.checked)} disabled={!bluetoothTestSent || bluetoothPrinterType !== "thermal-escpos" || bluetoothBusy} className="size-4 accent-teal-700" />
-                    Saya melihat tulisan uji tercetak dengan jelas
-                  </label>
-                </>
+                <button type="button" onClick={disconnectBluetoothPrinter} disabled={bluetoothBusy || printing} className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                  Putuskan
+                </button>
               ) : (
                 <>
                   {(webSerialAvailable || webBluetoothAvailable) && <button type="button" onClick={() => void selectBluetoothPrinter(bluetoothTransport)} disabled={bluetoothBusy} className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
@@ -759,9 +673,6 @@ export function ReceiptPdfPreview({
                   </button>}
                 </>
               )}
-              {bluetoothConnected && !bluetoothTestSent && <p className="w-full text-xs text-slate-600">Koneksi terbuka. Jalankan uji cetak sebelum mengaktifkan Print.</p>}
-              {bluetoothConnected && bluetoothPrinterType === "unknown" && <p className="w-full text-xs text-slate-600">Pilih jenis printer berdasarkan spesifikasi perangkat. Aplikasi tidak selalu dapat membaca model printer dari Bluetooth.</p>}
-              {bluetoothConnected && bluetoothPrinterType === "other" && <p className="w-full text-xs text-amber-700">Pencetakan langsung melalui web hanya diaktifkan untuk printer thermal ESC/POS. Pilih jenis yang sesuai setelah memeriksa spesifikasi printer.</p>}
               {bluetoothError && <p role="alert" className="w-full text-xs leading-relaxed text-amber-700">{bluetoothError}</p>}
               {printMessage && <p role="status" className="w-full text-xs leading-relaxed text-slate-600">{printMessage}</p>}
             </div>
