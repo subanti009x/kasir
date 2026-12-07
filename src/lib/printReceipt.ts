@@ -576,19 +576,19 @@ export function buildReceiptPreviewLayout(
   addPair("Total", fmtCurrency(receipt.total), { size: baseSize + 0.5 });
   addPair(`Bayar (${method})`, fmtCurrency(receipt.amountPaid), { size: baseSize + 0.5 });
   addPair("Kembali", fmtCurrency(receipt.changeDue), { size: baseSize + 0.5 });
-  // Keep the feedback link close to the totals so the final URL has room before
-  // the thermal printer's unprintable edge at the end of the roll.
-  addWrapped("Link Kritik dan Saran", { align: "center", size: baseSize });
-  addWrapped("bit.ly/portal-kasir-rsi", { align: "center", size: baseSize });
+  // Keep the footer compact and slightly smaller so the URL fits reliably on
+  // the 48 mm printable width of narrow thermal rolls.
+  const footerSize = Math.min(baseSize, paperWidthMm <= 62 ? 7.5 : 9.5);
+  addWrapped("Link:", { align: "center", size: footerSize });
+  addWrapped("bit.ly/portal-kasir-rsi", { align: "center", size: footerSize });
     lineHeight = (line) => Math.max(4.2, (line.size || baseSize) * 0.48);
   }
   const lineContentHeightMm = lines.reduce((height, line) => height + lineHeight(line), 0);
-  // Thermal printers can lose the last line at the paper edge. Keep a 5 mm
-  // printable-safe tail after the Fajar URL; this also gives system print flows
-  // enough room to feed the final line before the user tears the receipt.
+  // Leave a safe tail after the Fajar URL. Narrow Bluetooth thermal printers
+  // often stop marking the last few millimeters near the end of a roll.
   const contentHeightMm = Math.max(
     isFajar ? 50 : 45,
-    lineContentHeightMm + (isFajar ? paddingMm + 5 : paddingMm * 2 + 3),
+    lineContentHeightMm + (isFajar ? paddingMm + 10 : paddingMm * 2 + 3),
   );
   const requestedHeightMm = Number(detectedPaperHeightMm);
   const paperHeightMm = Number.isFinite(requestedHeightMm) && requestedHeightMm >= 50 && requestedHeightMm < 1000
