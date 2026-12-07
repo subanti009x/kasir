@@ -308,6 +308,58 @@ export type ReceiptPreviewLayout = {
   lines: ReceiptPreviewLine[];
 };
 
+/** Render the same line layout in a normal HTML document for mobile system printing. */
+export function buildReceiptPrintHTML(
+  layout: ReceiptPreviewLayout,
+  receiptFormat: "DEFAULT" | "FAJAR_CLIENT",
+  title: string,
+): string {
+  const isFajar = receiptFormat === "FAJAR_CLIENT";
+  const baseFontSize = isFajar
+    ? (layout.paperWidthMm <= 62 ? 8.5 : 10.5)
+    : (layout.paperWidthMm <= 62 ? 8 : 9);
+  const rows = layout.lines.map((line) => {
+    const fontSize = line.size || baseFontSize;
+    const content = line.divider
+      ? `<span class="divider"></span>`
+      : line.rightText !== undefined
+        ? `<span class="pair"><span>${esc(line.text)}</span><span>${esc(line.rightText)}</span></span>`
+        : `<span class="text" style="text-align:${line.align || "left"}">${esc(line.text)}</span>`;
+    return `<div class="row${line.divider ? " divider-row" : ""}" style="height:${line.heightMm}mm;font-size:${fontSize}pt;font-weight:${line.bold ? 700 : 400}">${content}</div>`;
+  }).join("");
+
+  return `<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title>
+<style>
+  @page { size: ${layout.paperWidthMm}mm ${layout.paperHeightMm}mm; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { width: ${layout.paperWidthMm}mm; min-height: ${layout.paperHeightMm}mm; margin: 0; padding: 0; }
+  body { color: #000; background: #fff; font-family: "Courier New", Courier, monospace; }
+  .receipt { width: 100%; min-height: ${layout.paperHeightMm}mm; padding: ${layout.paddingMm}mm; overflow: hidden; }
+  .row { display: flex; width: 100%; align-items: center; overflow: hidden; line-height: 1; white-space: pre; }
+  .text, .pair { display: block; width: 100%; overflow: hidden; }
+  .pair { display: flex; justify-content: space-between; gap: 1mm; }
+  .divider-row { align-items: center; }
+  .divider { display: block; width: 100%; border-top: 0.16mm dashed #000; }
+  .screen-hint { padding: 12px; color: #475569; font: 14px/1.5 Arial, sans-serif; }
+  @media print {
+    html, body { margin: 0 !important; padding: 0 !important; }
+    .receipt { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .screen-hint { display: none !important; }
+  }
+</style>
+</head>
+<body>
+  <p class="screen-hint">Jika dialog cetak tidak terbuka otomatis, pilih Cetak dari menu browser.</p>
+  <main class="receipt">${rows}</main>
+</body>
+</html>`;
+}
+
 type ReceiptLine = Omit<ReceiptPreviewLine, "heightMm">;
 
 function pdfSafeText(value: string): string {
