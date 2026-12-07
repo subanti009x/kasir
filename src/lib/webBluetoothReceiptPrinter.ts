@@ -65,7 +65,10 @@ export type BluetoothSerialPortLike = {
 };
 
 type WebSerialApiLike = {
-  requestPort(options?: { filters?: Array<{ bluetoothServiceClassId?: string }> }): Promise<BluetoothSerialPortLike>;
+  requestPort(options?: {
+    filters?: Array<{ bluetoothServiceClassId?: string }>;
+    allowedBluetoothServiceClassIds?: readonly string[];
+  }): Promise<BluetoothSerialPortLike>;
   getPorts?: () => Promise<BluetoothSerialPortLike[]>;
 };
 
@@ -97,6 +100,19 @@ export function isWebSerialBluetoothAvailable(): boolean {
   return typeof window !== "undefined" && window.isSecureContext && !!getWebSerialApi();
 }
 
+async function requestClassicBluetoothPort(serial: WebSerialApiLike): Promise<BluetoothSerialPortLike> {
+  // Let Chrome enumerate its available ports while explicitly allowing the
+  // standard SPP service used by Bluetooth Classic receipt printers.
+  return serial.requestPort({ allowedBluetoothServiceClassIds: [BLUETOOTH_SPP_SERVICE_UUID] });
+}
+
+function getClassicBluetoothPickerError(error: unknown): Error | null {
+  if (!(error instanceof Error) || error.name !== "NotFoundError") return null;
+  return new Error(
+    "Chrome tidak menemukan printer serial yang tersedia, atau pemilihan dibatalkan. Pastikan printer DP58 sudah dipasangkan di Pengaturan Bluetooth Android, Bluetooth aktif sebelum Chrome dibuka, dan printer menyala. Jika picker tetap kosong, tutup Chrome sepenuhnya dari aplikasi terbaru lalu buka kembali saat Bluetooth aktif, kemudian tekan Pairing Devices lagi."
+  );
+}
+
 export async function getPreviouslyAuthorizedClassicPrinters(): Promise<BluetoothSerialPortLike[]> {
   const serial = getWebSerialApi();
   if (!serial?.getPorts) return [];
@@ -116,12 +132,11 @@ export async function selectClassicBluetoothPrinter(): Promise<SelectedReceiptPr
   const serial = getWebSerialApi();
   if (!serial) throw new Error("Browser ini belum mendukung Bluetooth SPP melalui Web Serial. Gunakan Chrome Android versi 138 atau lebih baru.");
   try {
-    const port = await serial.requestPort({ filters: [{ bluetoothServiceClassId: BLUETOOTH_SPP_SERVICE_UUID }] });
+    const port = await requestClassicBluetoothPort(serial);
     return { kind: "serial", port, name: "Printer Bluetooth (SPP)" };
   } catch (error) {
-    if (error instanceof Error && error.name === "NotFoundError") {
-      throw new Error("Printer tidak dipilih. Bluetooth klasik harus dipasangkan lebih dulu melalui Pengaturan Bluetooth Android, lalu pilih printer di sini.");
-    }
+    const pickerError = getClassicBluetoothPickerError(error);
+    if (pickerError) throw pickerError;
     throw error;
   }
 }
@@ -135,12 +150,10 @@ export async function connectClassicBluetoothPrinter(
   let port = previouslyAuthorizedPort;
   if (!port) {
     try {
-      // Android exposes already-paired RFCOMM/SPP printers in the browser chooser.
-      port = await serial.requestPort({ filters: [{ bluetoothServiceClassId: BLUETOOTH_SPP_SERVICE_UUID }] });
+      port = await requestClassicBluetoothPort(serial);
     } catch (error) {
-      if (error instanceof Error && error.name === "NotFoundError") {
-        throw new Error("Printer tidak dipilih. Bluetooth klasik harus dipasangkan lebih dulu melalui Pengaturan Bluetooth Android, lalu pilih printer di sini.");
-      }
+      const pickerError = getClassicBluetoothPickerError(error);
+      if (pickerError) throw pickerError;
       throw error;
     }
   }

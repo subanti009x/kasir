@@ -698,7 +698,7 @@ export function ReceiptPdfPreview({
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
                 {webSerialAvailable || webBluetoothAvailable
                     ? bluetoothTransport === "serial"
-                      ? "Pairing Devices membuka daftar perangkat SPP yang sudah dipasangkan di Pengaturan Bluetooth Android. Pilih printer, lalu tekan Connect."
+                      ? "Untuk DP58, pasangkan printer lebih dulu di Pengaturan Bluetooth Android dan nyalakan Bluetooth sebelum membuka Chrome. Pairing Devices menampilkan port Bluetooth SPP yang sudah dipasangkan. Jika daftar kosong, tutup Chrome dari Aplikasi Terbaru, buka lagi, lalu coba ulang."
                       : "Pairing Devices membuka pemindai BLE bawaan browser. Pilih printer yang menyiarkan layanan BLE, lalu tekan Connect."
                   : getDevicePrintGuidance(typeof navigator === "undefined" ? "" : navigator.userAgent, typeof navigator === "undefined" ? "" : navigator.platform, typeof navigator === "undefined" ? 0 : navigator.maxTouchPoints)}
               </p>
