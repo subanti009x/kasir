@@ -5,41 +5,8 @@ import { Bluetooth, CheckCircle2, Download, Loader2, Printer, X } from "lucide-r
 import { buildReceiptPreviewLayout, buildReceiptPrintHTML, createReceiptPdf, readReceiptPrintSettings, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
 import { connectClassicBluetoothPrinter, connectReceiptBluetoothPrinter, connectSelectedReceiptPrinter, disconnectReceiptPrinter, getPreviouslyAuthorizedClassicPrinters, getPreviouslyAuthorizedReceiptPrinters, isWebBluetoothAvailable, isWebSerialBluetoothAvailable, selectClassicBluetoothPrinter, selectReceiptBluetoothPrinter, sendReceiptToBluetoothPrinter, type ConnectedReceiptPrinter, type SelectedReceiptPrinter } from "@/lib/webBluetoothReceiptPrinter";
 import { useFeatures } from "@/lib/useFeatures";
-import { useAuth } from "@/lib/auth";
 
-type ReceiptPaper = { name: string; widthMm: number; heightMm: number };
-type LocalPrinter = {
-  name: string;
-  isDefault: boolean;
-  receiptPaperSizes: ReceiptPaper[];
-  recommendedPaper: ReceiptPaper | null;
-};
-type LocalPrinterResponse = { printers?: LocalPrinter[]; message?: string };
-type LoopbackPermissionState = PermissionState | "unsupported";
-type CachedPrinterSelection = {
-  printers: LocalPrinter[];
-  printerName: string;
-  paperName: string;
-  savedAt: number;
-};
-
-const PRODUCTION_APP_ORIGIN = "https://portal-kasir-rsi.vercel.app";
-const LOCAL_PRINTER_BRIDGE_URL = "http://127.0.0.1:3001/local-printers";
-const PRINTER_CACHE_KEY = "portal-kasir-receipt-printers-v1";
-const PRINTER_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const BLUETOOTH_DEVICE_CACHE_KEY = "portal-kasir-receipt-ble-device-v1";
-const LOOPBACK_DENIED_MESSAGE = "Akses printer lokal diblokir browser. Buka ikon di kiri alamat situs → Pengaturan situs → Apps on device atau Loopback network → Izinkan. Setelah itu muat ulang halaman dan tekan Coba Lagi / Izinkan Printer.";
-const LOOPBACK_PROMPT_MESSAGE = "Tekan Coba Lagi / Izinkan Printer untuk menghubungkan aplikasi ke layanan printer di komputer ini.";
-const LOOPBACK_RETRY_MESSAGE = "Layanan printer lokal di komputer ini tidak merespons pada 127.0.0.1:3001. Pastikan Portal Kasir RSI lokal berjalan dan izin Apps on device atau Loopback network di Pengaturan situs browser aktif, lalu coba lagi.";
-
-function getLoopbackErrorMessage(permission: LoopbackPermissionState, reason: unknown): string {
-  if (permission === "denied") return LOOPBACK_DENIED_MESSAGE;
-  if (reason instanceof TypeError || (reason instanceof Error && reason.message === "Failed to fetch")) {
-    return LOOPBACK_RETRY_MESSAGE;
-  }
-  const detail = reason instanceof Error ? reason.message : "";
-  return detail ? `${LOOPBACK_RETRY_MESSAGE} ${detail}` : LOOPBACK_RETRY_MESSAGE;
-}
 
 function getDevicePrintGuidance(userAgent: string, platform: string, maxTouchPoints: number): string {
   if (/android/i.test(userAgent)) {
@@ -50,74 +17,6 @@ function getDevicePrintGuidance(userAgent: string, platform: string, maxTouchPoi
     return "Browser iOS belum menyediakan Web Bluetooth untuk pairing dan pencetakan langsung dari website. Gunakan dialog cetak iOS untuk printer yang mendukung AirPrint; printer thermal Bluetooth biasa belum dapat diakses langsung oleh halaman web.";
   }
   return "Browser ini tidak menyediakan akses langsung ke printer lokal. Buka struk lalu pilih printer melalui dialog cetak perangkat.";
-}
-
-async function getLoopbackPermissionState(): Promise<LoopbackPermissionState> {
-  if (!navigator.permissions?.query) return "unsupported";
-  try {
-    const status = await navigator.permissions.query(
-      { name: "loopback-network" } as unknown as PermissionDescriptor,
-    );
-    return status.state;
-  } catch {
-    // Browsers that do not expose this permission still get a user-initiated
-    // connection attempt, which can trigger their native permission prompt.
-    return "unsupported";
-  }
-}
-
-async function fetchLocalPrinterList(endpoint: string): Promise<LocalPrinterResponse> {
-  const requestOptions = {
-    cache: "no-store",
-    mode: "cors",
-    credentials: "omit",
-    ...(endpoint === LOCAL_PRINTER_BRIDGE_URL ? { targetAddressSpace: "loopback" } : {}),
-  } as RequestInit;
-  const response = await fetch(endpoint, requestOptions);
-  const result = await response.json().catch(() => ({})) as LocalPrinterResponse;
-  if (!response.ok) throw new Error(result.message || "Daftar printer lokal tidak tersedia.");
-  return result;
-}
-
-function readCachedPrinterSelection(): CachedPrinterSelection | null {
-  try {
-    const raw = sessionStorage.getItem(PRINTER_CACHE_KEY);
-    if (!raw) return null;
-    const value = JSON.parse(raw) as CachedPrinterSelection;
-    const printers = Array.isArray(value.printers)
-      ? value.printers.filter((printer) => typeof printer?.name === "string" && printer.receiptPaperSizes?.length)
-      : [];
-    if (!printers.length || !Number.isFinite(value.savedAt) || Date.now() - value.savedAt > PRINTER_CACHE_MAX_AGE_MS) {
-      return null;
-    }
-    const selectedPrinter = printers.find((printer) => printer.name === value.printerName)
-      || printers.find((printer) => printer.isDefault && printer.recommendedPaper)
-      || printers[0];
-    const selectedPaper = selectedPrinter.receiptPaperSizes.find((paper) => paper.name === value.paperName)
-      || selectedPrinter.recommendedPaper
-      || selectedPrinter.receiptPaperSizes[0];
-    if (!selectedPaper) return null;
-    return { ...value, printers, printerName: selectedPrinter.name, paperName: selectedPaper.name };
-  } catch {
-    return null;
-  }
-}
-
-function writeCachedPrinterSelection(printers: LocalPrinter[], printerName: string, paperName: string) {
-  if (!printers.length || !printerName || !paperName) return;
-  try {
-    sessionStorage.setItem(PRINTER_CACHE_KEY, JSON.stringify({ printers, printerName, paperName, savedAt: Date.now() }));
-  } catch {
-    // Browser storage can be unavailable in private or restricted sessions.
-  }
-}
-
-function clearCachedPrinterSelection() {
-  try {
-    sessionStorage.removeItem(PRINTER_CACHE_KEY);
-  } catch {
-    // Clearing an unavailable browser cache is best-effort.
-  }
 }
 
 function removePrinterConnectionListener(printer: ConnectedReceiptPrinter, listener: () => void) {
@@ -137,18 +36,8 @@ export function ReceiptPdfPreview({
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [mobileDevice, setMobileDevice] = useState(false);
   const [error, setError] = useState("");
-  const [printers, setPrinters] = useState<LocalPrinter[]>([]);
-  const [printerName, setPrinterName] = useState("");
-  const [paperName, setPaperName] = useState("");
-  const [printerDetectionDone, setPrinterDetectionDone] = useState(false);
-  const [printerCacheChecked, setPrinterCacheChecked] = useState(false);
-  const [printerConnectionVerified, setPrinterConnectionVerified] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [printMessage, setPrintMessage] = useState("");
-  const [printerServiceError, setPrinterServiceError] = useState("");
-  const [printerServiceUrl, setPrinterServiceUrl] = useState("/local-printers");
-  const [productionHosted, setProductionHosted] = useState(false);
-  const [localBridgeSupported, setLocalBridgeSupported] = useState(false);
   const [webBluetoothAvailable, setWebBluetoothAvailable] = useState(false);
   const [webSerialAvailable, setWebSerialAvailable] = useState(false);
   const [bluetoothWidthMm, setBluetoothWidthMm] = useState(48);
@@ -158,33 +47,19 @@ export function ReceiptPdfPreview({
   const [pendingBluetoothPrinter, setPendingBluetoothPrinter] = useState<SelectedReceiptPrinter | null>(null);
   const [bluetoothBusy, setBluetoothBusy] = useState(false);
   const [bluetoothError, setBluetoothError] = useState("");
-  const [loopbackPermissionState, setLoopbackPermissionState] = useState<LoopbackPermissionState>("unsupported");
   const [previewViewport, setPreviewViewport] = useState({ width: 900, height: 650 });
   const previewViewportRef = useRef<HTMLDivElement>(null);
-  const printerSelectionRef = useRef({ printerName: "", paperName: "" });
-  const printerWasDetectedRef = useRef(false);
   const bluetoothPrinterRef = useRef<ConnectedReceiptPrinter | null>(null);
   const bluetoothDisconnectListenerRef = useRef<(() => void) | null>(null);
   const { hasFeature, loading: featuresLoading } = useFeatures();
-  const { token, user } = useAuth();
   const receiptFormat = hasFeature("FAJAR_CLIENT_RECEIPT") ? "FAJAR_CLIENT" : "DEFAULT";
   const fileName = `Struk-${String(receipt.receiptId || "transaksi").replace(/[^a-zA-Z0-9_-]/g, "-")}.pdf`;
-  const selectedPrinter = printers.find((printer) => printer.name === printerName) || null;
-  const selectedPaper = selectedPrinter?.receiptPaperSizes.find((paper) => paper.name === paperName)
-    || selectedPrinter?.recommendedPaper
-    || null;
-  // Long forms from narrow thermal printers describe paper capacity. Keep the
-  // receipt page at content height so 210/297/3276 mm forms add no blank tail.
-  const receiptPaperHeightMm = selectedPaper
-    && (selectedPaper.widthMm > 80 || selectedPaper.heightMm < 150)
-    ? selectedPaper.heightMm
-    : undefined;
-  const effectiveWidth = selectedPaper?.widthMm ?? (mobileDevice && (webBluetoothAvailable || webSerialAvailable)
+  const effectiveWidth = mobileDevice && (webBluetoothAvailable || webSerialAvailable)
     ? bluetoothWidthMm
-    : (receiptFormat === "FAJAR_CLIENT" ? 48 : readReceiptPrintSettings().paperWidthMm));
+    : (receiptFormat === "FAJAR_CLIENT" ? 48 : readReceiptPrintSettings().paperWidthMm);
   const previewLayout = useMemo(
-    () => buildReceiptPreviewLayout(receipt, store, effectiveWidth, receiptFormat, receiptPaperHeightMm),
-    [receipt, store, effectiveWidth, receiptFormat, receiptPaperHeightMm],
+    () => buildReceiptPreviewLayout(receipt, store, effectiveWidth, receiptFormat),
+    [receipt, store, effectiveWidth, receiptFormat],
   );
   // Size the paper from its width, then let tall receipts scroll. Fitting the
   // entire roll into the viewport made 58 mm receipts look unnaturally tiny.
@@ -209,39 +84,6 @@ export function ReceiptPdfPreview({
     setBluetoothWidthMm(receiptFormat === "FAJAR_CLIENT" || configuredWidth <= 62 ? 48 : 72);
   }, [receiptFormat]);
 
-  const applyPrinterList = useCallback((result: LocalPrinterResponse) => {
-    const supported = (Array.isArray(result.printers) ? result.printers : [])
-      .filter((printer) => printer.receiptPaperSizes?.length);
-    setPrinters(supported);
-    const preferred = supported.find((printer) => printer.isDefault && printer.recommendedPaper) || supported[0];
-    const selected = supported.find((printer) => printer.name === printerSelectionRef.current.printerName) || preferred;
-    const paper = selected?.receiptPaperSizes.find((item) => item.name === printerSelectionRef.current.paperName)
-      || selected?.recommendedPaper
-      || selected?.receiptPaperSizes[0];
-    if (selected && paper) {
-      printerSelectionRef.current = { printerName: selected.name, paperName: paper.name };
-      printerWasDetectedRef.current = true;
-      setPrinterName(selected.name);
-      setPaperName(paper.name);
-      setPrinterServiceError("");
-      writeCachedPrinterSelection(supported, selected.name, paper.name);
-    } else {
-      printerSelectionRef.current = { printerName: "", paperName: "" };
-      printerWasDetectedRef.current = false;
-      clearCachedPrinterSelection();
-      setPrinterServiceError(result.message || "Belum ada printer dengan ukuran kertas struk yang terdeteksi.");
-    }
-  }, []);
-
-  const clearLocalPrinterSelection = useCallback(() => {
-    printerSelectionRef.current = { printerName: "", paperName: "" };
-    printerWasDetectedRef.current = false;
-    clearCachedPrinterSelection();
-    setPrinters([]);
-    setPrinterName("");
-    setPaperName("");
-  }, []);
-
   useEffect(() => {
     const element = previewViewportRef.current;
     if (!element) return;
@@ -254,95 +96,15 @@ export function ReceiptPdfPreview({
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const hosted = window.location.origin === PRODUCTION_APP_ORIGIN;
-    const windowsBrowser = /Windows/i.test(navigator.userAgent);
     const mobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent)
       || (/mac/i.test(navigator.platform) && navigator.maxTouchPoints > 1);
     const bluetoothAvailable = isWebBluetoothAvailable();
     const serialAvailable = isWebSerialBluetoothAvailable();
-    const endpoint = hosted
-      ? LOCAL_PRINTER_BRIDGE_URL
-      : "/local-printers";
-    const cached = windowsBrowser ? readCachedPrinterSelection() : null;
-    const hasCachedPrinter = !!cached;
-    setPrinterCacheChecked(true);
-    setProductionHosted(hosted);
-    setLocalBridgeSupported(windowsBrowser);
     setMobileDevice(mobile);
     setWebBluetoothAvailable(bluetoothAvailable);
     setWebSerialAvailable(serialAvailable);
     setBluetoothTransport(serialAvailable ? "serial" : "ble");
-    setPrinterServiceUrl(endpoint);
-    setPrinterDetectionDone(hasCachedPrinter);
-    setPrinterConnectionVerified(false);
-    setPrinterServiceError("");
-    if (cached) {
-      printerSelectionRef.current = { printerName: cached.printerName, paperName: cached.paperName };
-      printerWasDetectedRef.current = true;
-      setPrinters(cached.printers);
-      setPrinterName(cached.printerName);
-      setPaperName(cached.paperName);
-    } else {
-      printerWasDetectedRef.current = false;
-      setPrinters([]);
-      setPrinterName("");
-      setPaperName("");
-    }
-
-    if (!windowsBrowser) {
-      setPrinterServiceError(bluetoothAvailable || serialAvailable ? "" : getDevicePrintGuidance(navigator.userAgent, navigator.platform, navigator.maxTouchPoints));
-      setPrinterDetectionDone(true);
-      return () => { active = false; };
-    }
-
-    const loadPrinters = () => {
-      void fetchLocalPrinterList(endpoint)
-        .then((result) => {
-          if (active) {
-            applyPrinterList(result);
-            setPrinterConnectionVerified(Array.isArray(result.printers) && result.printers.some((printer) => printer.receiptPaperSizes?.length));
-          }
-        })
-        .catch(async (reason: unknown) => {
-          if (!active) return;
-          const permission = hosted ? await getLoopbackPermissionState() : "unsupported";
-          if (!active) return;
-          setLoopbackPermissionState(permission);
-          clearLocalPrinterSelection();
-          setPrinterConnectionVerified(false);
-          setPrinterServiceError(getLoopbackErrorMessage(permission, reason));
-        })
-        .finally(() => {
-          if (active) setPrinterDetectionDone(true);
-        });
-    };
-
-    if (hosted && !windowsBrowser) {
-      setPrinterDetectionDone(true);
-    } else if (hosted) {
-      void getLoopbackPermissionState().then((permission) => {
-        if (!active) return;
-        setLoopbackPermissionState(permission);
-        if (permission === "granted" || (permission === "unsupported" && hasCachedPrinter)) {
-          // A cached successful selection means this browser already reached
-          // the local bridge. On browsers that do not expose permission state,
-          // quietly revalidate it instead of showing the first-run prompt.
-          loadPrinters();
-        } else {
-          clearLocalPrinterSelection();
-          setPrinterConnectionVerified(false);
-          setPrinterServiceError(permission === "denied" ? LOOPBACK_DENIED_MESSAGE : LOOPBACK_PROMPT_MESSAGE);
-          setPrinterDetectionDone(true);
-        }
-      });
-    } else {
-      // Same-origin local development does not need a browser permission prompt.
-      loadPrinters();
-    }
-
-    return () => { active = false; };
-  }, [applyPrinterList, clearLocalPrinterSelection]);
+  }, []);
 
   useEffect(() => {
     if (!mobileDevice || (!webBluetoothAvailable && !webSerialAvailable)) return;
@@ -497,7 +259,7 @@ export function ReceiptPdfPreview({
     let objectUrl: string | null = null;
     setPdfUrl(null);
     setError("");
-    createReceiptPdf(receipt, store, effectiveWidth, receiptFormat, receiptPaperHeightMm)
+    createReceiptPdf(receipt, store, effectiveWidth, receiptFormat)
       .then((blob) => {
         objectUrl = URL.createObjectURL(blob);
         if (active) {
@@ -512,74 +274,7 @@ export function ReceiptPdfPreview({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [receipt, store, receiptFormat, featuresLoading, effectiveWidth, receiptPaperHeightMm]);
-
-  async function requestPrinterAccessAgain() {
-    if (!localBridgeSupported) return;
-    if (!printerWasDetectedRef.current) setPrinterDetectionDone(false);
-    setPrinterConnectionVerified(false);
-    setPrinterServiceError("");
-    setPrintMessage("");
-
-    try {
-      // Start the loopback request directly from the button click. Chromium can
-      // show its native permission prompt only for this explicit user action.
-      const result = await fetchLocalPrinterList(printerServiceUrl);
-      applyPrinterList(result);
-      setPrinterConnectionVerified(Array.isArray(result.printers) && result.printers.some((printer) => printer.receiptPaperSizes?.length));
-      if (productionHosted) setLoopbackPermissionState(await getLoopbackPermissionState());
-    } catch (reason) {
-      const permission = productionHosted ? await getLoopbackPermissionState() : "unsupported";
-      setLoopbackPermissionState(permission);
-      clearLocalPrinterSelection();
-      setPrinterConnectionVerified(false);
-      setPrinterServiceError(getLoopbackErrorMessage(permission, reason));
-    } finally {
-      setPrinterDetectionDone(true);
-    }
-  }
-
-  async function printToSelectedPrinter() {
-    if (!selectedPrinter || !selectedPaper || !printerConnectionVerified) return;
-    setPrinting(true);
-    setPrintMessage(`Struk dikirim ke ${selectedPrinter.name}.`);
-    try {
-      const printRequestOptions = {
-        method: "POST",
-        mode: "cors",
-        credentials: "omit",
-        ...(printerServiceUrl === LOCAL_PRINTER_BRIDGE_URL ? { targetAddressSpace: "loopback" } : {}),
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          printerName: selectedPrinter.name,
-          paperSizeName: selectedPaper.name,
-          paperHeightMm: receiptPaperHeightMm,
-          receipt,
-          store,
-          receiptFormat,
-          tenantId: user?.tenantId,
-        }),
-      } as RequestInit;
-      const response = await fetch(printerServiceUrl, printRequestOptions);
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.message || "Struk gagal dikirim ke printer.");
-      setPrintMessage(`Struk dikirim ke ${result.printer || selectedPrinter.name}.`);
-    } catch (reason) {
-      if (reason instanceof TypeError || (reason instanceof Error && reason.message === "Failed to fetch")) {
-        clearLocalPrinterSelection();
-        setPrinterConnectionVerified(false);
-        setPrinterServiceError(LOOPBACK_RETRY_MESSAGE);
-        setPrintMessage("");
-      } else {
-        setPrintMessage(reason instanceof Error ? reason.message : "Struk gagal dicetak.");
-      }
-    } finally {
-      setPrinting(false);
-    }
-  }
+  }, [receipt, store, receiptFormat, featuresLoading, effectiveWidth]);
 
   function printFromDeviceDialog() {
     setPrintMessage("");
@@ -606,7 +301,7 @@ export function ReceiptPdfPreview({
     printWindow.document.close();
     printWindow.addEventListener("load", startPrint, { once: true });
     window.setTimeout(startPrint, 350);
-    setPrintMessage("Membuka dialog cetak perangkat...");
+    setPrintMessage("Dialog cetak dibuka. Pilih printer yang terhubung untuk melanjutkan.");
   }
 
   return (
@@ -623,13 +318,8 @@ export function ReceiptPdfPreview({
           {pdfUrl && <a href={pdfUrl} download={fileName} className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
             <Download size={15} /> Unduh PDF
           </a>}
-          {localBridgeSupported ? (
-            <button type="button" onClick={() => void printToSelectedPrinter()} disabled={printing || !printerDetectionDone || !printerConnectionVerified || !selectedPrinter || !selectedPaper} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
-              {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
-              {printing ? "Mengirim..." : "Print"}
-            </button>
-          ) : mobileDevice && (webBluetoothAvailable || webSerialAvailable) ? (
-            <button type="button" onClick={() => void printToBluetoothPrinter()} disabled={printing || !bluetoothConnected} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
+          {mobileDevice && (webBluetoothAvailable || webSerialAvailable) && bluetoothConnected ? (
+            <button type="button" onClick={() => void printToBluetoothPrinter()} disabled={printing} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
               {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
               {printing ? "Mengirim..." : "Print"}
             </button>
@@ -643,7 +333,7 @@ export function ReceiptPdfPreview({
           </button>
         </header>
 
-        {!printerCacheChecked ? null : mobileDevice ? (
+        {mobileDevice && (webBluetoothAvailable || webSerialAvailable) ? (
           <div className="grid gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:px-5">
             <div className="min-w-0">
               <p className="inline-flex items-center gap-2 text-sm font-semibold text-slate-800">
@@ -700,56 +390,13 @@ export function ReceiptPdfPreview({
               {printMessage && <p role="status" className="w-full text-xs leading-relaxed text-slate-600">{printMessage}</p>}
             </div>
           </div>
-        ) : !printerDetectionDone ? (
-          <div className="border-b border-slate-200 bg-white px-4 py-3 text-sm text-slate-500 sm:px-5">
-            <span className="inline-flex items-center gap-2"><Loader2 size={15} className="animate-spin" /> Mendeteksi printer pada komputer ini...</span>
-          </div>
-        ) : printers.length > 0 ? (
-          <div className="grid gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:px-5">
-            <label className="block text-xs font-semibold text-slate-600">
-              Printer struk
-              <select value={printerName} onChange={(event) => {
-                const nextPrinter = printers.find((printer) => printer.name === event.target.value);
-                const nextPaper = nextPrinter?.recommendedPaper?.name || nextPrinter?.receiptPaperSizes[0]?.name || "";
-                printerSelectionRef.current = { printerName: event.target.value, paperName: nextPaper };
-                setPrinterName(event.target.value);
-                setPaperName(nextPaper);
-                writeCachedPrinterSelection(printers, event.target.value, nextPaper);
-                setPrintMessage("");
-              }} className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900">
-                {printers.map((printer) => <option key={printer.name} value={printer.name}>{printer.name}</option>)}
-              </select>
-            </label>
-            <label className="block text-xs font-semibold text-slate-600">
-              Ukuran yang didukung
-              <select value={paperName} onChange={(event) => {
-                printerSelectionRef.current = { printerName, paperName: event.target.value };
-                setPaperName(event.target.value);
-                writeCachedPrinterSelection(printers, printerName, event.target.value);
-                setPrintMessage("");
-              }} className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900">
-                {selectedPrinter?.receiptPaperSizes.map((paper) => <option key={paper.name} value={paper.name}>{paper.name}</option>)}
-              </select>
-            </label>
-            {printMessage && <p role="status" className="text-xs font-medium text-slate-700 sm:col-span-2">{printMessage}</p>}
-          </div>
         ) : (
-          <div className="flex flex-col items-stretch gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
-            <p role="status" className="w-full text-xs leading-relaxed text-amber-700">
-              {printerServiceError || "Printer struk belum terdeteksi."}
-              {productionHosted && localBridgeSupported && loopbackPermissionState !== "denied" && " Pastikan aplikasi lokal Portal Kasir RSI berjalan di komputer kasir."}
+          <div className="flex flex-col gap-2 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
+            <p className="text-sm font-medium text-slate-700">
+              {mobileDevice
+                ? getDevicePrintGuidance(navigator.userAgent, navigator.platform, navigator.maxTouchPoints)
+                : "Pilih printer yang terhubung di dialog cetak browser. Pengaturan dan ukuran kertas mengikuti printer yang dipilih."}
             </p>
-            {mobileDevice && <p className="w-full text-xs leading-relaxed text-slate-600">
-              Pencetakan langsung Bluetooth dari halaman web tidak didukung browser pada perangkat ini. Anda masih dapat mengunduh struk atau membuka dialog cetak sistem untuk printer yang didukung oleh sistem operasi.
-            </p>}
-            <div className="flex flex-wrap items-center gap-2">
-              {localBridgeSupported && <button type="button" onClick={() => void requestPrinterAccessAgain()} disabled={!printerDetectionDone} className="h-10 shrink-0 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60">
-                {!printerDetectionDone ? "Menghubungkan..." : "Coba Lagi / Izinkan Printer"}
-              </button>}
-              {!localBridgeSupported && !mobileDevice && <button type="button" onClick={printFromDeviceDialog} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-                <Printer size={15} /> Buka dialog cetak
-              </button>}
-            </div>
             {printMessage && <p role="status" className="w-full text-xs text-slate-600">{printMessage}</p>}
           </div>
         )}
