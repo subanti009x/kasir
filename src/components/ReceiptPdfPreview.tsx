@@ -30,7 +30,16 @@ const PRINTER_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const BLUETOOTH_DEVICE_CACHE_KEY = "portal-kasir-receipt-ble-device-v1";
 const LOOPBACK_DENIED_MESSAGE = "Akses printer lokal diblokir browser. Buka ikon di kiri alamat situs → Pengaturan situs → Apps on device atau Loopback network → Izinkan. Setelah itu muat ulang halaman dan tekan Coba Lagi / Izinkan Printer.";
 const LOOPBACK_PROMPT_MESSAGE = "Tekan Coba Lagi / Izinkan Printer untuk menghubungkan aplikasi ke layanan printer di komputer ini.";
-const LOOPBACK_RETRY_MESSAGE = "Tidak dapat terhubung ke layanan printer lokal. Pastikan Portal Kasir RSI lokal berjalan. Jika izin pernah ditolak, aktifkan Apps on device atau Loopback network di Pengaturan situs browser, lalu coba lagi.";
+const LOOPBACK_RETRY_MESSAGE = "Layanan printer lokal di komputer ini tidak merespons pada 127.0.0.1:3001. Pastikan Portal Kasir RSI lokal berjalan dan izin Apps on device atau Loopback network di Pengaturan situs browser aktif, lalu coba lagi.";
+
+function getLoopbackErrorMessage(permission: LoopbackPermissionState, reason: unknown): string {
+  if (permission === "denied") return LOOPBACK_DENIED_MESSAGE;
+  if (reason instanceof TypeError || (reason instanceof Error && reason.message === "Failed to fetch")) {
+    return LOOPBACK_RETRY_MESSAGE;
+  }
+  const detail = reason instanceof Error ? reason.message : "";
+  return detail ? `${LOOPBACK_RETRY_MESSAGE} ${detail}` : LOOPBACK_RETRY_MESSAGE;
+}
 
 function getDevicePrintGuidance(userAgent: string, platform: string, maxTouchPoints: number): string {
   if (/android/i.test(userAgent)) {
@@ -133,6 +142,7 @@ export function ReceiptPdfPreview({
   const [paperName, setPaperName] = useState("");
   const [printerDetectionDone, setPrinterDetectionDone] = useState(false);
   const [printerCacheChecked, setPrinterCacheChecked] = useState(false);
+  const [printerConnectionVerified, setPrinterConnectionVerified] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [printMessage, setPrintMessage] = useState("");
   const [printerServiceError, setPrinterServiceError] = useState("");
@@ -223,6 +233,15 @@ export function ReceiptPdfPreview({
     }
   }, []);
 
+  const clearLocalPrinterSelection = useCallback(() => {
+    printerSelectionRef.current = { printerName: "", paperName: "" };
+    printerWasDetectedRef.current = false;
+    clearCachedPrinterSelection();
+    setPrinters([]);
+    setPrinterName("");
+    setPaperName("");
+  }, []);
+
   useEffect(() => {
     const element = previewViewportRef.current;
     if (!element) return;
@@ -256,6 +275,7 @@ export function ReceiptPdfPreview({
     setBluetoothTransport(serialAvailable ? "serial" : "ble");
     setPrinterServiceUrl(endpoint);
     setPrinterDetectionDone(hasCachedPrinter);
+    setPrinterConnectionVerified(false);
     setPrinterServiceError("");
     if (cached) {
       printerSelectionRef.current = { printerName: cached.printerName, paperName: cached.paperName };
@@ -279,22 +299,19 @@ export function ReceiptPdfPreview({
     const loadPrinters = () => {
       void fetchLocalPrinterList(endpoint)
         .then((result) => {
-          if (active) applyPrinterList(result);
+          if (active) {
+            applyPrinterList(result);
+            setPrinterConnectionVerified(Array.isArray(result.printers) && result.printers.some((printer) => printer.receiptPaperSizes?.length));
+          }
         })
         .catch(async (reason: unknown) => {
           if (!active) return;
           const permission = hosted ? await getLoopbackPermissionState() : "unsupported";
           if (!active) return;
           setLoopbackPermissionState(permission);
-          if (permission === "denied") {
-            setPrinters([]);
-            setPrinterName("");
-            setPaperName("");
-            setPrinterServiceError(LOOPBACK_DENIED_MESSAGE);
-          } else if (!hasCachedPrinter) {
-            setPrinters([]);
-            setPrinterServiceError(`${LOOPBACK_RETRY_MESSAGE} ${reason instanceof Error ? reason.message : ""}`.trim());
-          }
+          clearLocalPrinterSelection();
+          setPrinterConnectionVerified(false);
+          setPrinterServiceError(getLoopbackErrorMessage(permission, reason));
         })
         .finally(() => {
           if (active) setPrinterDetectionDone(true);
@@ -313,9 +330,8 @@ export function ReceiptPdfPreview({
           // quietly revalidate it instead of showing the first-run prompt.
           loadPrinters();
         } else {
-          setPrinters([]);
-          setPrinterName("");
-          setPaperName("");
+          clearLocalPrinterSelection();
+          setPrinterConnectionVerified(false);
           setPrinterServiceError(permission === "denied" ? LOOPBACK_DENIED_MESSAGE : LOOPBACK_PROMPT_MESSAGE);
           setPrinterDetectionDone(true);
         }
@@ -326,7 +342,7 @@ export function ReceiptPdfPreview({
     }
 
     return () => { active = false; };
-  }, [applyPrinterList]);
+  }, [applyPrinterList, clearLocalPrinterSelection]);
 
   useEffect(() => {
     if (!mobileDevice || (!webBluetoothAvailable && !webSerialAvailable)) return;
@@ -501,6 +517,7 @@ export function ReceiptPdfPreview({
   async function requestPrinterAccessAgain() {
     if (!localBridgeSupported) return;
     if (!printerWasDetectedRef.current) setPrinterDetectionDone(false);
+    setPrinterConnectionVerified(false);
     setPrinterServiceError("");
     setPrintMessage("");
 
@@ -509,23 +526,21 @@ export function ReceiptPdfPreview({
       // show its native permission prompt only for this explicit user action.
       const result = await fetchLocalPrinterList(printerServiceUrl);
       applyPrinterList(result);
+      setPrinterConnectionVerified(Array.isArray(result.printers) && result.printers.some((printer) => printer.receiptPaperSizes?.length));
       if (productionHosted) setLoopbackPermissionState(await getLoopbackPermissionState());
     } catch (reason) {
       const permission = productionHosted ? await getLoopbackPermissionState() : "unsupported";
       setLoopbackPermissionState(permission);
-      setPrinters([]);
-      setPrinterName("");
-      setPaperName("");
-      setPrinterServiceError(permission === "denied"
-        ? LOOPBACK_DENIED_MESSAGE
-        : `${LOOPBACK_RETRY_MESSAGE} ${reason instanceof Error ? reason.message : ""}`.trim());
+      clearLocalPrinterSelection();
+      setPrinterConnectionVerified(false);
+      setPrinterServiceError(getLoopbackErrorMessage(permission, reason));
     } finally {
       setPrinterDetectionDone(true);
     }
   }
 
   async function printToSelectedPrinter() {
-    if (!selectedPrinter || !selectedPaper) return;
+    if (!selectedPrinter || !selectedPaper || !printerConnectionVerified) return;
     setPrinting(true);
     setPrintMessage(`Struk dikirim ke ${selectedPrinter.name}.`);
     try {
@@ -553,7 +568,14 @@ export function ReceiptPdfPreview({
       if (!response.ok) throw new Error(result.message || "Struk gagal dikirim ke printer.");
       setPrintMessage(`Struk dikirim ke ${result.printer || selectedPrinter.name}.`);
     } catch (reason) {
-      setPrintMessage(reason instanceof Error ? reason.message : "Struk gagal dicetak.");
+      if (reason instanceof TypeError || (reason instanceof Error && reason.message === "Failed to fetch")) {
+        clearLocalPrinterSelection();
+        setPrinterConnectionVerified(false);
+        setPrinterServiceError(LOOPBACK_RETRY_MESSAGE);
+        setPrintMessage("");
+      } else {
+        setPrintMessage(reason instanceof Error ? reason.message : "Struk gagal dicetak.");
+      }
     } finally {
       setPrinting(false);
     }
@@ -602,7 +624,7 @@ export function ReceiptPdfPreview({
             <Download size={15} /> Unduh PDF
           </a>}
           {localBridgeSupported ? (
-            <button type="button" onClick={() => void printToSelectedPrinter()} disabled={printing || !printerDetectionDone || !selectedPrinter || !selectedPaper} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
+            <button type="button" onClick={() => void printToSelectedPrinter()} disabled={printing || !printerDetectionDone || !printerConnectionVerified || !selectedPrinter || !selectedPaper} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
               {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
               {printing ? "Mengirim..." : "Print"}
             </button>
