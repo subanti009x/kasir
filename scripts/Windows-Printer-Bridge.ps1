@@ -15,22 +15,25 @@ function Get-PrinterInfo {
     $settings = New-Object System.Drawing.Printing.PrinterSettings
     $settings.PrinterName = $printer.Name
     $defaultPaperName = $null
+    $allSizes = @()
     $sizes = @()
     if ($settings.IsValid) {
       try { $defaultPaperName = $settings.DefaultPageSettings.PaperSize.PaperName } catch {}
       foreach ($paper in $settings.PaperSizes) {
         $widthMm = [Math]::Round($paper.Width * 0.254, 1)
         $heightMm = [Math]::Round($paper.Height * 0.254, 1)
+        $paperInfo = [pscustomobject]@{
+          name = [string]$paper.PaperName
+          widthMm = $widthMm
+          heightMm = $heightMm
+          width = [int]$paper.Width
+        }
+        $allSizes += $paperInfo
         $namedAsRoll = $paper.PaperName -match '(?i)receipt|roll|58\s*mm|58\s*\(\s*\d+\s*\)|80\s*mm|thermal|struk'
         $commonRollWidth = ($widthMm -ge 54 -and $widthMm -le 62) -or ($widthMm -ge 76 -and $widthMm -le 84)
         $looksLikeRoll = $namedAsRoll -or ($commonRollWidth -and $heightMm -ge 150)
         if ($looksLikeRoll) {
-          $sizes += [pscustomobject]@{
-            name = [string]$paper.PaperName
-            widthMm = $widthMm
-            heightMm = $heightMm
-            width = [int]$paper.Width
-          }
+          $sizes += $paperInfo
         }
       }
     }
@@ -46,6 +49,7 @@ function Get-PrinterInfo {
       status = [string]$printer.PrinterStatus
       isDefault = ([string]$printer.Name -eq [string]$defaultName)
       defaultPaperName = [string]$defaultPaperName
+      paperSizes = @($allSizes)
       receiptPaperSizes = @($sizes)
       recommendedPaper = $recommended
     }
