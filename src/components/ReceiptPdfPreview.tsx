@@ -1,12 +1,39 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bluetooth, CheckCircle2, Download, Loader2, Printer, X } from "lucide-react";
+import { Bluetooth, CheckCircle2, Download, Loader2, Printer, RefreshCw, X } from "lucide-react";
 import { buildReceiptPreviewLayout, buildReceiptPrintHTML, createReceiptPdf, readReceiptPrintSettings, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
 import { connectClassicBluetoothPrinter, connectReceiptBluetoothPrinter, connectSelectedReceiptPrinter, disconnectReceiptPrinter, getPreviouslyAuthorizedClassicPrinters, getPreviouslyAuthorizedReceiptPrinters, isWebBluetoothAvailable, isWebSerialBluetoothAvailable, selectClassicBluetoothPrinter, selectReceiptBluetoothPrinter, sendReceiptToBluetoothPrinter, type ConnectedReceiptPrinter, type SelectedReceiptPrinter } from "@/lib/webBluetoothReceiptPrinter";
 import { useFeatures } from "@/lib/useFeatures";
+import { useAuth } from "@/lib/auth";
 
 const BLUETOOTH_DEVICE_CACHE_KEY = "portal-kasir-receipt-ble-device-v1";
+
+type WindowsPaperSize = { name: string; widthMm: number; heightMm: number; width: number };
+type WindowsPrinter = {
+  name: string;
+  driver: string;
+  status: string;
+  workOffline?: boolean | null;
+  isDefault: boolean;
+  defaultPaperName: string | null;
+  paperSizes?: WindowsPaperSize[];
+  receiptPaperSizes?: WindowsPaperSize[];
+  recommendedPaper: WindowsPaperSize | null;
+};
+
+function windowsPrinterEndpoint() {
+  if (typeof window === "undefined") return "";
+  if (window.location.origin === "https://portal-kasir-rsi.vercel.app") {
+    return "http://127.0.0.1:3001/local-printers";
+  }
+  return `${window.location.origin}/local-printers`;
+}
+
+function getPaperOptions(printer: WindowsPrinter | undefined): WindowsPaperSize[] {
+  if (!printer) return [];
+  return printer.receiptPaperSizes?.length ? printer.receiptPaperSizes : printer.paperSizes || [];
+}
 
 function getDevicePrintGuidance(userAgent: string, platform: string, maxTouchPoints: number): string {
   if (/android/i.test(userAgent)) {
@@ -35,9 +62,16 @@ export function ReceiptPdfPreview({
 }) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [mobileDevice, setMobileDevice] = useState(false);
+  const [windowsDevice, setWindowsDevice] = useState(false);
   const [error, setError] = useState("");
   const [printing, setPrinting] = useState(false);
   const [printMessage, setPrintMessage] = useState("");
+  const [windowsPrinters, setWindowsPrinters] = useState<WindowsPrinter[]>([]);
+  const [selectedWindowsPrinterName, setSelectedWindowsPrinterName] = useState("");
+  const [selectedWindowsPaperName, setSelectedWindowsPaperName] = useState("");
+  const [windowsPrinterLoading, setWindowsPrinterLoading] = useState(false);
+  const [windowsPrintLoading, setWindowsPrintLoading] = useState(false);
+  const [windowsPrinterError, setWindowsPrinterError] = useState("");
   const [webBluetoothAvailable, setWebBluetoothAvailable] = useState(false);
   const [webSerialAvailable, setWebSerialAvailable] = useState(false);
   const [bluetoothWidthMm, setBluetoothWidthMm] = useState(48);
@@ -51,18 +85,108 @@ export function ReceiptPdfPreview({
   const previewViewportRef = useRef<HTMLDivElement>(null);
   const bluetoothPrinterRef = useRef<ConnectedReceiptPrinter | null>(null);
   const bluetoothDisconnectListenerRef = useRef<(() => void) | null>(null);
+  const selectedWindowsPrinterNameRef = useRef("");
   const { hasFeature, loading: featuresLoading } = useFeatures();
+  const { token, user } = useAuth();
   const receiptFormat = hasFeature("FAJAR_CLIENT_RECEIPT") ? "FAJAR_CLIENT" : "DEFAULT";
   const fileName = `Struk-${String(receipt.receiptId || "transaksi").replace(/[^a-zA-Z0-9_-]/g, "-")}.pdf`;
+  const selectedWindowsPrinter = windowsPrinters.find((printer) => printer.name === selectedWindowsPrinterName);
+  const windowsPaperOptions = getPaperOptions(selectedWindowsPrinter);
+  const selectedWindowsPaper = windowsPaperOptions.find((paper) => paper.name === selectedWindowsPaperName);
   const effectiveWidth = mobileDevice && (webBluetoothAvailable || webSerialAvailable)
     ? bluetoothWidthMm
-    : (receiptFormat === "FAJAR_CLIENT" ? 48 : readReceiptPrintSettings().paperWidthMm);
+    : windowsDevice && selectedWindowsPaper
+      ? selectedWindowsPaper.widthMm
+      : (receiptFormat === "FAJAR_CLIENT" ? 48 : readReceiptPrintSettings().paperWidthMm);
   const previewLayout = buildReceiptPreviewLayout(receipt, store, effectiveWidth, receiptFormat);
   // Size the paper from its width, then let tall receipts scroll. Fitting the
   // entire roll into the viewport made 58 mm receipts look unnaturally tiny.
   const previewScale = Math.max(2, Math.min(8, (previewViewport.width - 64) / previewLayout.paperWidthMm));
   const previewPaperWidth = previewLayout.paperWidthMm * previewScale;
   const previewPaperHeight = previewLayout.paperHeightMm * previewScale;
+
+  const loadWindowsPrinters = useCallback(async () => {
+    setWindowsPrinterLoading(true);
+    setWindowsPrinterError("");
+    try {
+      const response = await fetch(windowsPrinterEndpoint(), { cache: "no-store", mode: "cors" });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.status !== "ok" || !Array.isArray(result?.printers)) {
+        throw new Error(result?.message || "Daftar printer lokal tidak tersedia.");
+      }
+      const discovered = result.printers as WindowsPrinter[];
+      const selected = discovered.find((printer) => printer.name === selectedWindowsPrinterNameRef.current)
+        || discovered.find((printer) => printer.isDefault)
+        || discovered[0];
+      const options = getPaperOptions(selected);
+      const paper = options.find((item) => item.name === selected?.defaultPaperName)
+        || options.find((item) => item.name === selected?.recommendedPaper?.name)
+        || options[0];
+      selectedWindowsPrinterNameRef.current = selected?.name || "";
+      setWindowsPrinters(discovered);
+      setSelectedWindowsPrinterName(selectedWindowsPrinterNameRef.current);
+      setSelectedWindowsPaperName((current) => options.some((item) => item.name === current) ? current : paper?.name || "");
+      if (discovered.length === 0) setWindowsPrinterError("Windows belum melaporkan printer yang terpasang.");
+      setPrintMessage("");
+    } catch (reason) {
+      setWindowsPrinterError(reason instanceof Error ? reason.message : "Tidak dapat membaca printer di komputer ini.");
+    } finally {
+      setWindowsPrinterLoading(false);
+    }
+  }, []);
+
+  function selectWindowsPrinter(name: string) {
+    selectedWindowsPrinterNameRef.current = name;
+    setSelectedWindowsPrinterName(name);
+    setPrintMessage("");
+    setWindowsPrinterError("");
+    const printer = windowsPrinters.find((item) => item.name === name);
+    const options = getPaperOptions(printer);
+    const paper = options.find((item) => item.name === printer?.defaultPaperName)
+      || options.find((item) => item.name === printer?.recommendedPaper?.name)
+      || options[0];
+    setSelectedWindowsPaperName(paper?.name || "");
+  }
+
+  async function printToWindowsPrinter() {
+    if (!selectedWindowsPrinter || !selectedWindowsPaper) {
+      setWindowsPrinterError("Pilih printer dan ukuran kertas terlebih dahulu.");
+      return;
+    }
+    setWindowsPrintLoading(true);
+    setWindowsPrinterError("");
+    setPrintMessage("");
+    try {
+      const response = await fetch(windowsPrinterEndpoint(), {
+        method: "POST",
+        mode: "cors",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          action: "print",
+          receipt,
+          store,
+          receiptFormat,
+          tenantId: user?.tenantId,
+          printerName: selectedWindowsPrinter.name,
+          paperSizeName: selectedWindowsPaper.name,
+          paperHeightMm: previewLayout.paperHeightMm,
+        }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.status !== "printed") {
+        throw new Error(result?.message || "Struk gagal dikirim ke printer.");
+      }
+      setPrintMessage(`Struk dikirim ke ${result.printer || selectedWindowsPrinter.name}.`);
+    } catch (reason) {
+      setWindowsPrinterError(reason instanceof Error ? reason.message : "Layanan printer lokal tidak dapat dihubungi.");
+    } finally {
+      setWindowsPrintLoading(false);
+    }
+  }
 
   const watchPrinterConnection = useCallback((printer: ConnectedReceiptPrinter) => {
     const onDisconnected = () => {
@@ -95,6 +219,7 @@ export function ReceiptPdfPreview({
   useEffect(() => {
     const mobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent)
       || (/mac/i.test(navigator.platform) && navigator.maxTouchPoints > 1);
+    setWindowsDevice(!mobile && /windows/i.test(navigator.userAgent));
     const bluetoothAvailable = isWebBluetoothAvailable();
     const serialAvailable = isWebSerialBluetoothAvailable();
     setMobileDevice(mobile);
@@ -102,6 +227,10 @@ export function ReceiptPdfPreview({
     setWebSerialAvailable(serialAvailable);
     setBluetoothTransport(serialAvailable ? "serial" : "ble");
   }, []);
+
+  useEffect(() => {
+    if (windowsDevice) void loadWindowsPrinters();
+  }, [windowsDevice, loadWindowsPrinters]);
 
   useEffect(() => {
     if (!mobileDevice || (!webBluetoothAvailable && !webSerialAvailable)) return;
@@ -321,6 +450,11 @@ export function ReceiptPdfPreview({
               {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
               {printing ? "Mengirim..." : "Print"}
             </button>
+          ) : windowsDevice && selectedWindowsPrinter && selectedWindowsPaper ? (
+            <button type="button" onClick={() => void printToWindowsPrinter()} disabled={windowsPrintLoading || windowsPrinterLoading} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
+              {windowsPrintLoading ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
+              {windowsPrintLoading ? "Mengirim..." : "Print"}
+            </button>
           ) : (
             <button type="button" onClick={printFromDeviceDialog} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800">
               <Printer size={15} /> Print
@@ -386,6 +520,34 @@ export function ReceiptPdfPreview({
               )}
               {bluetoothError && <p role="alert" className="w-full text-xs leading-relaxed text-amber-700">{bluetoothError}</p>}
               {printMessage && <p role="status" className="w-full text-xs leading-relaxed text-slate-600">{printMessage}</p>}
+            </div>
+          </div>
+        ) : windowsDevice ? (
+          <div className="grid gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:px-5">
+            <label className="min-w-0 text-xs font-semibold text-slate-600">
+              Printer tujuan
+              <select value={selectedWindowsPrinterName} onChange={(event) => selectWindowsPrinter(event.target.value)} disabled={windowsPrinterLoading || windowsPrinters.length === 0} className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-50">
+                {windowsPrinters.length === 0 && <option value="">{windowsPrinterLoading ? "Membaca printer..." : "Printer tidak tersedia"}</option>}
+                {windowsPrinters.map((printer) => <option key={printer.name} value={printer.name}>{printer.name}{printer.isDefault ? " (Default)" : ""}{printer.workOffline ? " (Offline)" : ""}</option>)}
+              </select>
+            </label>
+            <label className="min-w-0 text-xs font-semibold text-slate-600">
+              Ukuran kertas
+              <select value={selectedWindowsPaperName} onChange={(event) => { setSelectedWindowsPaperName(event.target.value); setPrintMessage(""); setWindowsPrinterError(""); }} disabled={windowsPaperOptions.length === 0} className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-50">
+                {windowsPaperOptions.length === 0 && <option value="">Driver tidak melaporkan ukuran kertas</option>}
+                {windowsPaperOptions.map((paper) => <option key={`${paper.name}-${paper.width}`} value={paper.name}>{paper.name} · {paper.widthMm} × {paper.heightMm} mm</option>)}
+              </select>
+            </label>
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs sm:col-span-2">
+              <p aria-live="polite" className={windowsPrinterError ? "text-amber-700" : "text-slate-600"}>
+                {windowsPrinterError || printMessage || (selectedWindowsPrinter ? `Siap mencetak ke ${selectedWindowsPrinter.name}.` : "Daftar printer komputer belum tersedia.")}
+              </p>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => void loadWindowsPrinters()} disabled={windowsPrinterLoading} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 px-2 font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">
+                  <RefreshCw size={13} className={windowsPrinterLoading ? "animate-spin" : ""} /> Muat ulang
+                </button>
+                <button type="button" onClick={printFromDeviceDialog} className="h-8 rounded-md px-2 font-semibold text-teal-700 hover:bg-teal-50">Dialog browser</button>
+              </div>
             </div>
           </div>
         ) : (
