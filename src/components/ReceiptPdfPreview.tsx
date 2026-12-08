@@ -232,12 +232,13 @@ export function ReceiptPdfPreview({
     if (!printer || !bluetoothConnected) {
       setBluetoothConnected(false);
       setBluetoothError("Printer belum terhubung. Pilih printer dan tekan Connect terlebih dahulu.");
+      setPrintMessage("");
       return;
     }
     const targetPrinterName = printer.kind === "ble" ? printer.device.name || "printer BLE" : printer.name;
     setPrinting(true);
     setBluetoothError("");
-    setPrintMessage(`Struk dikirim ke ${targetPrinterName}.`);
+    setPrintMessage("");
     try {
       await sendReceiptToBluetoothPrinter(printer, previewLayout);
       setPrintMessage(`Struk dikirim ke ${targetPrinterName}.`);
