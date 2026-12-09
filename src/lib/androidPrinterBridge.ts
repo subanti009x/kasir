@@ -90,17 +90,15 @@ async function printAndroidBridgeRaster(layout: ReceiptPreviewLayout): Promise<{
 
 /**
  * Send the Android footer as its own small raster job. Some Bluetooth thermal
- * printers drop the tail of a large raster payload; isolating the final two
- * lines keeps both `Link:` and its URL intact without changing website output.
+ * printers drop the tail of a large raster payload; isolating the final line
+ * keeps the full `Link: bit.ly/portal-kasir-rsi` text intact.
  */
 export async function printReceiptThroughAndroidBridge(layout: ReceiptPreviewLayout): Promise<{ printerName: string }> {
-  const labelIndex = layout.lines.findIndex((line) => line.text === "Link:");
-  const urlIndex = layout.lines.findIndex((line) => line.text === "bit.ly/portal-kasir-rsi");
-  if (labelIndex < 0 || urlIndex < 0) return printAndroidBridgeRaster(layout);
+  const footerIndex = layout.lines.findIndex((line) => line.text === "Link: bit.ly/portal-kasir-rsi");
+  if (footerIndex < 0) return printAndroidBridgeRaster(layout);
 
-  const footerIndexes = new Set([labelIndex, urlIndex]);
-  const bodyLines = layout.lines.filter((_, index) => !footerIndexes.has(index));
-  const footerLines = [layout.lines[labelIndex], layout.lines[urlIndex]];
+  const bodyLines = layout.lines.filter((_, index) => index !== footerIndex);
+  const footerLines = [layout.lines[footerIndex]];
   const bodyHeightMm = bodyLines.reduce((height, line) => height + line.heightMm, 0);
   const footerHeightMm = footerLines.reduce((height, line) => height + line.heightMm, 0);
   const bodyLayout: ReceiptPreviewLayout = {
@@ -113,8 +111,8 @@ export async function printReceiptThroughAndroidBridge(layout: ReceiptPreviewLay
   const footerLayout: ReceiptPreviewLayout = {
     ...layout,
     paddingMm: footerPaddingMm,
-    paperHeightMm: Math.max(10, footerPaddingMm + footerHeightMm + 2),
-    cutGapMm: 2,
+    paperHeightMm: Math.max(7, footerPaddingMm + footerHeightMm + 1.5),
+    cutGapMm: 1.5,
     lines: footerLines,
   };
 
