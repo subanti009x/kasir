@@ -15,6 +15,8 @@ export const RECEIPT_PRINTER_BLE_SERVICES = [
 const DOTS_PER_MM = 8; // 203 dpi class thermal head
 const SAFE_FALLBACK_CHUNK_BYTES = 20; // default ATT MTU payload
 const BLUETOOTH_SPP_SERVICE_UUID = "00001101-0000-1000-8000-00805f9b34fb";
+const THERMAL_TEXT_STROKE_WIDTH_DOTS = 0.55;
+const THERMAL_BLACK_THRESHOLD = 220;
 
 type BluetoothCharacteristicLike = {
   properties: { write?: boolean; writeWithoutResponse?: boolean };
@@ -277,6 +279,16 @@ export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Arr
   context.strokeStyle = "#000";
   context.textBaseline = "middle";
   context.imageSmoothingEnabled = true;
+  context.lineJoin = "round";
+
+  const drawThermalText = (text: string, x: number, y: number, maxWidth: number) => {
+    // ESC/POS raster printers are 1-bit devices. Slightly strengthen the
+    // glyph edge before thresholding so thin strokes survive on worn heads,
+    // low-density drivers, and slightly rough thermal paper.
+    context.lineWidth = THERMAL_TEXT_STROKE_WIDTH_DOTS;
+    context.strokeText(text, x, y, maxWidth);
+    context.fillText(text, x, y, maxWidth);
+  };
 
   const left = layout.paddingMm * DOTS_PER_MM;
   const right = widthDots - left;
@@ -286,7 +298,7 @@ export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Arr
     if (line.divider) {
       const dividerY = y + lineHeight / 2;
       context.setLineDash([3, 3]);
-      context.lineWidth = 1;
+      context.lineWidth = 1.5;
       context.beginPath();
       context.moveTo(left, dividerY);
       context.lineTo(right, dividerY);
@@ -294,18 +306,20 @@ export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Arr
       context.setLineDash([]);
     } else {
       const fontDots = Math.max(12, (line.size || 8) * 25.4 / 72 * DOTS_PER_MM);
-      context.font = `${line.bold ? "700" : "400"} ${fontDots}px "Courier New", Courier, monospace`;
+      // Keep even regular receipt rows bold enough to match the PDF preview;
+      // product/store headings retain a little extra emphasis.
+      context.font = `${line.bold ? "800" : "700"} ${fontDots}px "Courier New", Courier, monospace`;
       context.fillStyle = "#000";
       const baseline = y + lineHeight / 2 + fontDots * 0.04;
       if (line.rightText !== undefined) {
         context.textAlign = "left";
-        context.fillText(line.text, left, baseline, Math.max(1, (right - left) * 0.58));
+        drawThermalText(line.text, left, baseline, Math.max(1, (right - left) * 0.58));
         context.textAlign = "right";
-        context.fillText(line.rightText, right, baseline, Math.max(1, (right - left) * 0.5));
+        drawThermalText(line.rightText, right, baseline, Math.max(1, (right - left) * 0.5));
       } else {
         context.textAlign = line.align || "left";
         const x = line.align === "center" ? widthDots / 2 : line.align === "right" ? right : left;
-        context.fillText(line.text, x, baseline, right - left);
+        drawThermalText(line.text, x, baseline, right - left);
       }
     }
     y += lineHeight;
@@ -318,7 +332,7 @@ export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Arr
     for (let col = 0; col < widthDots; col += 1) {
       const pixel = (row * widthDots + col) * 4;
       const luminance = data[pixel] * 0.299 + data[pixel + 1] * 0.587 + data[pixel + 2] * 0.114;
-      if (data[pixel + 3] > 0 && luminance < 190) {
+      if (data[pixel + 3] > 0 && luminance < THERMAL_BLACK_THRESHOLD) {
         raster[row * rowBytes + Math.floor(col / 8)] |= 0x80 >> (col % 8);
       }
     }

@@ -313,15 +313,23 @@ function Print-Receipt($InputData) {
         $rightSize = $graphics.MeasureString([string]$line.rightText, $font).Width
         $leftRect = [System.Drawing.RectangleF]::new($left, $y, [Math]::Max(1, $width - $rightSize - 4), $rectHeight)
         $rightRect = [System.Drawing.RectangleF]::new(($left + $width - $rightSize - 2), $y, ($rightSize + 2), $rectHeight)
+        $leftOverprintRect = [System.Drawing.RectangleF]::new(($left + 0.3), $y, [Math]::Max(1, $width - $rightSize - 4), $rectHeight)
+        $rightOverprintRect = [System.Drawing.RectangleF]::new(($left + $width - $rightSize - 1.7), $y, ($rightSize + 2), $rectHeight)
         $rightFormat = [System.Drawing.StringFormat]::new()
         $rightFormat.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
         $rightFormat.Trimming = [System.Drawing.StringTrimming]::None
         $rightFormat.Alignment = [System.Drawing.StringAlignment]::Far
         $graphics.DrawString([string]$line.text, $font, [System.Drawing.Brushes]::Black, $leftRect, $format)
         $graphics.DrawString([string]$line.rightText, $font, [System.Drawing.Brushes]::Black, $rightRect, $rightFormat)
+        # A sub-point black overprint fills occasional one-dot gaps in thermal
+        # output while preserving the selected printer's native resolution.
+        $graphics.DrawString([string]$line.text, $font, [System.Drawing.Brushes]::Black, $leftOverprintRect, $format)
+        $graphics.DrawString([string]$line.rightText, $font, [System.Drawing.Brushes]::Black, $rightOverprintRect, $rightFormat)
         $rightFormat.Dispose()
       } else {
         $graphics.DrawString([string]$line.text, $font, [System.Drawing.Brushes]::Black, $rect, $format)
+        $overprintRect = [System.Drawing.RectangleF]::new(($left + 0.3), $y, $width, $rectHeight)
+        $graphics.DrawString([string]$line.text, $font, [System.Drawing.Brushes]::Black, $overprintRect, $format)
       }
       $y += $lineHeight
       $format.Dispose()
