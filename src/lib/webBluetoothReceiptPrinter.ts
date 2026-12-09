@@ -15,8 +15,8 @@ export const RECEIPT_PRINTER_BLE_SERVICES = [
 const DOTS_PER_MM = 8; // 203 dpi class thermal head
 const SAFE_FALLBACK_CHUNK_BYTES = 20; // default ATT MTU payload
 const BLUETOOTH_SPP_SERVICE_UUID = "00001101-0000-1000-8000-00805f9b34fb";
-const THERMAL_TEXT_STROKE_WIDTH_DOTS = 0.55;
-const THERMAL_BLACK_THRESHOLD = 220;
+const THERMAL_BLACK_THRESHOLD = 176;
+const RASTER_STRIPE_ROWS = 128;
 
 type BluetoothCharacteristicLike = {
   properties: { write?: boolean; writeWithoutResponse?: boolean };
@@ -279,16 +279,7 @@ export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Arr
   context.strokeStyle = "#000";
   context.textBaseline = "middle";
   context.imageSmoothingEnabled = true;
-  context.lineJoin = "round";
-
-  const drawThermalText = (text: string, x: number, y: number, maxWidth: number) => {
-    // ESC/POS raster printers are 1-bit devices. Slightly strengthen the
-    // glyph edge before thresholding so thin strokes survive on worn heads,
-    // low-density drivers, and slightly rough thermal paper.
-    context.lineWidth = THERMAL_TEXT_STROKE_WIDTH_DOTS;
-    context.strokeText(text, x, y, maxWidth);
-    context.fillText(text, x, y, maxWidth);
-  };
+  context.imageSmoothingQuality = "high";
 
   const left = layout.paddingMm * DOTS_PER_MM;
   const right = widthDots - left;
@@ -306,20 +297,21 @@ export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Arr
       context.setLineDash([]);
     } else {
       const fontDots = Math.max(12, (line.size || 8) * 25.4 / 72 * DOTS_PER_MM);
-      // Keep even regular receipt rows bold enough to match the PDF preview;
-      // product/store headings retain a little extra emphasis.
-      context.font = `${line.bold ? "800" : "700"} ${fontDots}px "Courier New", Courier, monospace`;
+      // Android provides Roboto as a system font. Avoid outlining glyphs and
+      // use a regular weight for body text so the 1-bit thermal raster stays
+      // readable without filling in small counters (e.g. 6, 8, and 9).
+      context.font = `${line.bold ? "600" : "400"} ${fontDots}px Roboto, Arial, sans-serif`;
       context.fillStyle = "#000";
       const baseline = y + lineHeight / 2 + fontDots * 0.04;
       if (line.rightText !== undefined) {
         context.textAlign = "left";
-        drawThermalText(line.text, left, baseline, Math.max(1, (right - left) * 0.58));
+        context.fillText(line.text, left, baseline, Math.max(1, (right - left) * 0.58));
         context.textAlign = "right";
-        drawThermalText(line.rightText, right, baseline, Math.max(1, (right - left) * 0.5));
+        context.fillText(line.rightText, right, baseline, Math.max(1, (right - left) * 0.5));
       } else {
         context.textAlign = line.align || "left";
         const x = line.align === "center" ? widthDots / 2 : line.align === "right" ? right : left;
-        drawThermalText(line.text, x, baseline, right - left);
+        context.fillText(line.text, x, baseline, right - left);
       }
     }
     y += lineHeight;
@@ -338,16 +330,26 @@ export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Arr
     }
   }
 
-  // ESC @ initialize, then GS v 0 send a monochrome raster image (ESC/POS).
-  const header = Uint8Array.of(
-    0x1b, 0x40,
-    0x1d, 0x76, 0x30, 0x00,
-    rowBytes & 0xff, (rowBytes >> 8) & 0xff,
-    heightDots & 0xff, (heightDots >> 8) & 0xff,
-  );
-  const command = new Uint8Array(header.length + raster.length);
-  command.set(header);
-  command.set(raster, header.length);
+  // Send shorter image bands instead of one tall raster command. Some compact
+  // Bluetooth thermal printers have small receive buffers and silently drop
+  // the last rows of a long image, which commonly removes the receipt URL.
+  const stripeCount = Math.ceil(heightDots / RASTER_STRIPE_ROWS);
+  const command = new Uint8Array(2 + raster.length + stripeCount * 8);
+  command.set([0x1b, 0x40], 0); // ESC @ initialize once
+  let commandOffset = 2;
+  for (let stripeTop = 0; stripeTop < heightDots; stripeTop += RASTER_STRIPE_ROWS) {
+    const stripeHeight = Math.min(RASTER_STRIPE_ROWS, heightDots - stripeTop);
+    command.set([
+      0x1d, 0x76, 0x30, 0x00, // GS v 0, normal density
+      rowBytes & 0xff, (rowBytes >> 8) & 0xff,
+      stripeHeight & 0xff, (stripeHeight >> 8) & 0xff,
+    ], commandOffset);
+    commandOffset += 8;
+    const stripeStart = stripeTop * rowBytes;
+    const stripeEnd = (stripeTop + stripeHeight) * rowBytes;
+    command.set(raster.subarray(stripeStart, stripeEnd), commandOffset);
+    commandOffset += stripeEnd - stripeStart;
+  }
   return command;
 }
 

@@ -326,7 +326,7 @@ export function buildReceiptPrintHTML(
       : line.rightText !== undefined
         ? `<span class="pair"><span>${esc(line.text)}</span><span>${esc(line.rightText)}</span></span>`
         : `<span class="text" style="text-align:${line.align || "left"}">${esc(line.text)}</span>`;
-    return `<div class="row${line.divider ? " divider-row" : ""}" style="height:${line.heightMm}mm;font-size:${fontSize}pt;font-weight:700">${content}</div>`;
+    return `<div class="row${line.divider ? " divider-row" : ""}" style="height:${line.heightMm}mm;font-size:${fontSize}pt;font-weight:${line.bold ? 600 : 400}">${content}</div>`;
   }).join("");
 
   return `<!doctype html>
@@ -339,9 +339,9 @@ export function buildReceiptPrintHTML(
   @page { size: ${layout.paperWidthMm}mm ${layout.paperHeightMm}mm; margin: 0; }
   * { box-sizing: border-box; }
   html, body { width: ${layout.paperWidthMm}mm; min-height: ${layout.paperHeightMm}mm; margin: 0; padding: 0; }
-  body { color: #000; background: #fff; font-family: "Courier New", Courier, monospace; }
+  body { color: #000; background: #fff; font-family: Roboto, Arial, sans-serif; font-synthesis: none; }
   .receipt { width: 100%; min-height: ${layout.paperHeightMm}mm; padding: ${layout.paddingMm}mm; overflow: hidden; }
-  .row { display: flex; width: 100%; align-items: center; overflow: hidden; line-height: 1; white-space: pre; font-weight: 700; }
+  .row { display: flex; width: 100%; align-items: center; overflow: hidden; line-height: 1.15; white-space: pre; }
   .text, .pair { display: block; width: 100%; overflow: hidden; }
   .pair { display: flex; justify-content: space-between; gap: 1mm; }
   .divider-row { align-items: center; }
@@ -580,11 +580,11 @@ export function buildReceiptPreviewLayout(
   addPair("Kembali", fmtCurrency(receipt.changeDue), { size: baseSize + 0.5 });
   // Keep the footer compact and slightly smaller so the URL fits reliably on
   // the 48 mm printable width of narrow thermal rolls.
-  const footerSize = Math.min(baseSize, paperWidthMm <= 62 ? 7.5 : 9.5);
+  const footerSize = Math.min(baseSize, paperWidthMm <= 62 ? 8 : 9.5);
   addWrapped("Link:", { align: "center", size: footerSize });
   addWrapped("bit.ly/portal-kasir-rsi", { align: "center", size: footerSize });
     lineHeight = (line) => line.text === "bit.ly/portal-kasir-rsi"
-      ? Math.max(3.6, (line.size || baseSize) * 0.42)
+      ? Math.max(4.4, (line.size || baseSize) * 0.55)
       : Math.max(4.2, (line.size || baseSize) * 0.48);
   }
   const lineContentHeightMm = lines.reduce((height, line) => height + lineHeight(line), 0);

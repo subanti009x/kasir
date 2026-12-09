@@ -858,7 +858,8 @@ export function ReceiptPdfPreview({
                   width: `${previewPaperWidth}px`,
                   height: `${previewPaperHeight}px`,
                   padding: `${previewLayout.paddingMm * previewScale}px`,
-                  fontFamily: "'Courier New', Courier, monospace",
+                  fontFamily: "Roboto, Arial, sans-serif",
+                  fontSynthesis: "none",
                 }}
               >
                 {previewLayout.lines.map((line, index) => {
@@ -870,8 +871,8 @@ export function ReceiptPdfPreview({
                       style={{
                         height: `${line.heightMm * previewScale}px`,
                         fontSize: `${fontSizePx}px`,
-                        lineHeight: 1,
-                        fontWeight: 700,
+                        lineHeight: 1.15,
+                        fontWeight: line.bold ? 600 : 400,
                       }}
                     >
                       {line.divider ? (
