@@ -77,6 +77,38 @@ function getPaperOptions(printer: WindowsPrinter | undefined): WindowsPaperSize[
   return printer.receiptPaperSizes?.length ? printer.receiptPaperSizes : printer.paperSizes || [];
 }
 
+function getSafeWindowsPaperMetrics(paper: WindowsPaperSize | undefined) {
+  if (!paper) return null;
+  const paperWidthMm = Math.max(32, Number(paper.widthMm) || 58);
+  const reportedWidthMm = Number(paper.printableWidthMm);
+  const hasReportedWidth = Number.isFinite(reportedWidthMm) && reportedWidthMm > 24 && reportedWidthMm <= paperWidthMm;
+  const defaultRollWidthMm = paperWidthMm >= 54 && paperWidthMm <= 62
+    ? 48
+    : paperWidthMm >= 76 && paperWidthMm <= 84
+      ? 72
+      : Math.max(24, paperWidthMm - Math.max(8, paperWidthMm * 0.1));
+  const printableWidthMm = Math.min(
+    hasReportedWidth ? reportedWidthMm : defaultRollWidthMm,
+    defaultRollWidthMm,
+  );
+  const reportedLeftMm = paper.printableXmm;
+  const hasReportedLeft = typeof reportedLeftMm === "number" && Number.isFinite(reportedLeftMm) && reportedLeftMm >= 0;
+  const centeredLeftMm = Math.max(0, (paperWidthMm - printableWidthMm) / 2);
+  const cappedDriverWidth = hasReportedWidth && reportedWidthMm > printableWidthMm;
+  const printableLeftMm = Math.min(
+    paperWidthMm - printableWidthMm,
+    hasReportedLeft
+      ? reportedLeftMm + (cappedDriverWidth ? (reportedWidthMm - printableWidthMm) / 2 : 0)
+      : centeredLeftMm,
+  );
+  return {
+    paperWidthMm,
+    printableWidthMm,
+    printableLeftMm,
+    printableRightMm: Math.max(0, paperWidthMm - printableLeftMm - printableWidthMm),
+  };
+}
+
 function getDevicePrintGuidance(userAgent: string, platform: string, maxTouchPoints: number): string {
   if (/android/i.test(userAgent)) {
     return "Browser ini belum menyediakan akses Bluetooth yang diperlukan. Coba Chrome Android terbaru. Printer Bluetooth klasik perlu dipasangkan di Pengaturan Bluetooth Android; printer BLE dapat dipilih dari halaman ini jika browser mendukung Web Bluetooth.";
@@ -145,27 +177,16 @@ export function ReceiptPdfPreview({
   const selectedWindowsPrinterConnected = !!selectedWindowsPrinter
     && selectedWindowsPrinter.name === lastSuccessfulWindowsPrinterName
     && lastSuccessfulWindowsPrintAt > 0;
-  const detectedPrintableWidthMm = Number(selectedWindowsPaper?.printableWidthMm);
-  const estimatedPrintableWidthMm = selectedWindowsPaper
-    ? Math.max(32, selectedWindowsPaper.widthMm - (selectedWindowsPaper.widthMm <= 62 ? 10 : 12))
-    : undefined;
-  const printerReceiptWidthMm = Number.isFinite(detectedPrintableWidthMm) && detectedPrintableWidthMm > 0
-    ? detectedPrintableWidthMm
-    : estimatedPrintableWidthMm;
+  const windowsPaperMetrics = getSafeWindowsPaperMetrics(selectedWindowsPaper);
+  const printerReceiptWidthMm = windowsPaperMetrics?.printableWidthMm;
   const effectiveWidth = mobileDevice && (webBluetoothAvailable || webSerialAvailable)
     ? bluetoothWidthMm
     : windowsDevice && selectedWindowsPaper
       ? printerReceiptWidthMm || selectedWindowsPaper.widthMm
       : (receiptFormat === "FAJAR_CLIENT" ? 48 : readReceiptPrintSettings().paperWidthMm);
   const previewLayout = buildReceiptPreviewLayout(receipt, store, effectiveWidth, receiptFormat);
-  const printableLeftMm = selectedWindowsPaper
-    ? typeof selectedWindowsPaper.printableXmm === "number" && Number.isFinite(selectedWindowsPaper.printableXmm)
-      ? Math.max(0, Number(selectedWindowsPaper.printableXmm))
-      : Math.max(0, (selectedWindowsPaper.widthMm - (printerReceiptWidthMm || selectedWindowsPaper.widthMm)) / 2)
-    : 0;
-  const printableRightMm = selectedWindowsPaper
-    ? Math.max(0, selectedWindowsPaper.widthMm - printableLeftMm - (printerReceiptWidthMm || selectedWindowsPaper.widthMm))
-    : 0;
+  const printableLeftMm = windowsPaperMetrics?.printableLeftMm || 0;
+  const printableRightMm = windowsPaperMetrics?.printableRightMm || 0;
   const printableTopMm = typeof selectedWindowsPaper?.printableYmm === "number" && Number.isFinite(selectedWindowsPaper.printableYmm)
     ? Math.max(0, selectedWindowsPaper.printableYmm)
     : 0;
@@ -905,7 +926,7 @@ export function ReceiptPdfPreview({
                         height: `${line.heightMm * previewScale}px`,
                         fontSize: `${fontSizePx}px`,
                         lineHeight: 1,
-                        fontWeight: windowsDevice ? (line.bold ? 700 : 400) : androidDevice ? (line.bold ? 600 : 400) : 700,
+                        fontWeight: line.bold ? (androidDevice ? 600 : 700) : 400,
                       }}
                     >
                       {line.divider ? (

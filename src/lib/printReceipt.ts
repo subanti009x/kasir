@@ -357,10 +357,15 @@ export function buildWindowsReceiptPreviewLayout(
   unprintableBottomMm = 0,
 ): ReceiptPreviewLayout {
   const safePaperWidthMm = Math.max(32, paperWidthMm);
-  const safePrintableWidthMm = Math.max(32, Math.min(safePaperWidthMm, printableWidthMm));
+  const safeDriverWidthMm = Math.max(24, Math.min(safePaperWidthMm, printableWidthMm));
+  // Some thermal drivers report their printable edge a few dots wider than
+  // the actual head. Keep a small per-side guard so right-aligned text stays
+  // clear of the cutter edge on different driver models.
+  const driverGuardMm = Math.min(1, Math.max(0, (safeDriverWidthMm - 24) / 2));
+  const safePrintableWidthMm = safeDriverWidthMm - driverGuardMm * 2;
   const base = buildReceiptPreviewLayout(receipt, store, safePrintableWidthMm, receiptFormat, undefined, 0.52);
-  const paddingLeftMm = Math.max(0, unprintableLeftMm) + base.paddingMm;
-  const paddingRightMm = Math.max(0, unprintableRightMm) + base.paddingMm;
+  const paddingLeftMm = Math.max(0, unprintableLeftMm) + base.paddingMm + driverGuardMm;
+  const paddingRightMm = Math.max(0, unprintableRightMm) + base.paddingMm + driverGuardMm;
   const paddingTopMm = Math.max(0, unprintableTopMm) + base.paddingMm;
   const paddingBottomMm = base.cutGapMm + Math.max(0, unprintableBottomMm);
   const lineHeightMm = base.lines.reduce((height, line) => height + line.heightMm, 0);
@@ -393,7 +398,8 @@ export function buildReceiptPrintHTML(
       : line.rightText !== undefined
         ? `<span class="pair"><span>${esc(line.text)}</span><span>${esc(line.rightText)}</span></span>`
         : `<span class="text" style="text-align:${line.align || "left"}">${esc(line.text)}</span>`;
-    return `<div class="row${line.divider ? " divider-row" : ""}" style="height:${line.heightMm}mm;font-size:${fontSize}pt;font-weight:700">${content}</div>`;
+    const fontWeight = line.bold ? 700 : 400;
+    return `<div class="row${line.divider ? " divider-row" : ""}" style="height:${line.heightMm}mm;font-size:${fontSize}pt;font-weight:${fontWeight}">${content}</div>`;
   }).join("");
 
   return `<!doctype html>
@@ -408,7 +414,7 @@ export function buildReceiptPrintHTML(
   html, body { width: ${layout.paperWidthMm}mm; min-height: ${layout.paperHeightMm}mm; margin: 0; padding: 0; }
   body { color: #000; background: #fff; font-family: "Courier New", Courier, monospace; }
   .receipt { width: 100%; min-height: ${layout.paperHeightMm}mm; padding: ${layout.paddingMm}mm; overflow: hidden; }
-  .row { display: flex; width: 100%; align-items: center; overflow: hidden; line-height: 1; white-space: pre; font-weight: 700; }
+  .row { display: flex; width: 100%; align-items: center; overflow: hidden; line-height: 1; white-space: pre; font-weight: 400; }
   .text, .pair { display: block; width: 100%; overflow: hidden; }
   .pair { display: flex; justify-content: space-between; gap: 1mm; }
   .divider-row { align-items: center; }
@@ -451,7 +457,7 @@ export async function createReceiptPdf(
   );
   const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: [layout.paperWidthMm, layout.paperHeightMm], compress: true });
   pdf.setTextColor(0, 0, 0);
-  pdf.setFont("courier", "bold");
+  pdf.setFont("courier", "normal");
   const isFajar = receiptFormat === "FAJAR_CLIENT";
   const defaultFontSize = layout.paperWidthMm <= 62 ? 8 : 9;
   let y = isFajar ? layout.paddingMm : layout.paddingMm + defaultFontSize * 25.4 / 72;
@@ -465,7 +471,7 @@ export async function createReceiptPdf(
       pdf.line(layout.paddingMm, dividerY, layout.paperWidthMm - layout.paddingMm, dividerY);
       pdf.setLineDashPattern([], 0);
     } else if (line.text) {
-      pdf.setFont("courier", "bold");
+      pdf.setFont("courier", line.bold ? "bold" : "normal");
       pdf.setFontSize(size);
       const baseline = isFajar ? y + lineHeightMm * 0.82 : y;
       if (line.rightText !== undefined) {

@@ -36,6 +36,7 @@ function Get-PrinterInfo {
   foreach ($printer in @(Get-Printer | Sort-Object Name)) {
     $settings = New-Object System.Drawing.Printing.PrinterSettings
     $settings.PrinterName = $printer.Name
+    $settings.DefaultPageSettings.Landscape = $false
     $defaultPaperName = $null
     $allSizes = @()
     $sizes = @()
@@ -49,7 +50,9 @@ function Get-PrinterInfo {
         $printableYmm = $null
         $printableHeightMm = $null
         try {
+          $settings.DefaultPageSettings.Landscape = $false
           $settings.DefaultPageSettings.PaperSize = $paper
+          $settings.DefaultPageSettings.Landscape = $false
           $printableArea = $settings.DefaultPageSettings.PrintableArea
           $reportedWidth = [double]$printableArea.Width * 0.254
           $reportedX = [double]$printableArea.X * 0.254
@@ -181,6 +184,7 @@ function Print-Receipt($InputData) {
   if (-not $paper) { throw "Ukuran struk '$paperName' tidak lagi dilaporkan oleh driver printer. Muat ulang daftar printer." }
 
   $settings.DefaultPageSettings.PaperSize = $paper
+  $settings.DefaultPageSettings.Landscape = $false
   $printerPrintableArea = $settings.DefaultPageSettings.PrintableArea
   $fajarFormat = [string]$InputData.receiptFormat -eq 'FAJAR_CLIENT'
   $paperWidth = [int]$paper.Width
@@ -333,6 +337,7 @@ function Print-Receipt($InputData) {
   $document.DocumentName = "Struk $($receipt.receiptId)"
   $document.PrinterSettings = $settings
   $document.DefaultPageSettings.PaperSize = $customPaper
+  $document.DefaultPageSettings.Landscape = $false
   $document.DefaultPageSettings.Margins = [System.Drawing.Printing.Margins]::new(0, 0, 0, 0)
   $document.OriginAtMargins = $false
   $document.PrintController = New-Object System.Drawing.Printing.StandardPrintController
@@ -347,9 +352,24 @@ function Print-Receipt($InputData) {
     $graphics.TranslateTransform(-$hardMarginXPoints, -$hardMarginYPoints)
     $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
     if ($layout -and $layout.paddingLeftMm -and $layout.paddingRightMm) {
-      $left = ([double]$layout.paddingLeftMm * 72 / 25.4) + $hardMarginXPoints
-      $width = (($paperWidth * 0.254) - [double]$layout.paddingLeftMm - [double]$layout.paddingRightMm) * 72 / 25.4
-      $y = ([double]$layout.paddingTopMm * 72 / 25.4) + $hardMarginYPoints
+      # Intersect the preview's safe area with the actual printable bounds of
+      # this print job. Different thermal drivers can report a wider area in
+      # the printer list than the custom roll page can really print.
+      $pointsPerMm = 72 / 25.4
+      $paperWidthPoints = [double]$paperWidth * 0.72
+      $paperHeightPoints = [double]$height * 0.72
+      $printableLeftPoints = [double]$printableArea.X * 0.72
+      $printableRightPoints = ([double]$printableArea.X + [double]$printableArea.Width) * 0.72
+      $printableTopPoints = [double]$printableArea.Y * 0.72
+      $printableBottomPoints = ([double]$printableArea.Y + [double]$printableArea.Height) * 0.72
+      $safeLeftPoints = [Math]::Max(([double]$layout.paddingLeftMm * $pointsPerMm), ($printableLeftPoints + $marginPoints))
+      $safeRightPoints = [Math]::Min(($paperWidthPoints - ([double]$layout.paddingRightMm * $pointsPerMm)), ($printableRightPoints - $marginPoints))
+      $safeTopPoints = [Math]::Max(([double]$layout.paddingTopMm * $pointsPerMm), ($printableTopPoints + $marginPoints))
+      $safeBottomPoints = [Math]::Min(($paperHeightPoints - ([double]$layout.paddingBottomMm * $pointsPerMm)), ($printableBottomPoints - $marginPoints))
+      $left = $safeLeftPoints + $hardMarginXPoints
+      $width = $safeRightPoints - $safeLeftPoints
+      $y = $safeTopPoints + $hardMarginYPoints
+      if ($width -lt 36) { throw 'Area cetak printer terlalu sempit setelah batas aman driver diterapkan.' }
     } else {
       $left = [double]$printableArea.X * 0.72 + $marginPoints
       $width = [double]$printableArea.Width * 0.72 - ($marginPoints * 2)
@@ -367,7 +387,7 @@ function Print-Receipt($InputData) {
       $font = New-ReceiptFont -Size $lineSize -Style $fontStyle
       $measuredTextWidth = $graphics.MeasureString([string]$line.text, $font).Width
       $measuredRightWidth = if ($null -ne $line.rightText) { $graphics.MeasureString([string]$line.rightText, $font).Width } else { 0 }
-      $measuredRowWidth = if ($null -ne $line.rightText) { $measuredTextWidth + $measuredRightWidth + 4 } else { $measuredTextWidth }
+      $measuredRowWidth = if ($null -ne $line.rightText) { $measuredTextWidth + $measuredRightWidth + 8 } else { $measuredTextWidth }
       if ($measuredRowWidth -gt $width -and $measuredRowWidth -gt 0) {
         # Drivers can report a usable width that differs slightly from the
         # actual GDI drawing surface. Fit the row to the measured surface so
@@ -397,8 +417,8 @@ function Print-Receipt($InputData) {
         $pen.Dispose()
       } elseif ($null -ne $line.rightText) {
         $rightSize = $graphics.MeasureString([string]$line.rightText, $font).Width
-        $leftRect = [System.Drawing.RectangleF]::new($left, $y, [Math]::Max(1, $width - $rightSize - 4), $rectHeight)
-        $rightRect = [System.Drawing.RectangleF]::new(($left + $width - $rightSize - 2), $y, ($rightSize + 2), $rectHeight)
+        $leftRect = [System.Drawing.RectangleF]::new($left, $y, [Math]::Max(1, $width - $rightSize - 8), $rectHeight)
+        $rightRect = [System.Drawing.RectangleF]::new(($left + $width - $rightSize - 4), $y, ($rightSize + 2), $rectHeight)
         $rightFormat = [System.Drawing.StringFormat]::new()
         $rightFormat.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
         $rightFormat.Trimming = [System.Drawing.StringTrimming]::None
