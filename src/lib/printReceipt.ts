@@ -309,6 +309,36 @@ export type ReceiptPreviewLayout = {
   lines: ReceiptPreviewLine[];
 };
 
+/** A separate immutable layout for browser/system printing. */
+export function buildWebsiteReceiptPrintLayout(layout: ReceiptPreviewLayout): ReceiptPreviewLayout {
+  return { ...layout, lines: layout.lines.map((line) => ({ ...line })) };
+}
+
+/** Android Bridge prints a compact footer on one row; the website preview keeps its two-row footer. */
+export function buildAndroidReceiptPrintLayout(layout: ReceiptPreviewLayout): ReceiptPreviewLayout {
+  const labelIndex = layout.lines.findIndex((line) => line.text === "Link:");
+  const urlIndex = layout.lines.findIndex((line) => line.text === "bit.ly/portal-kasir-rsi");
+  if (labelIndex < 0 || urlIndex < 0) return { ...layout, lines: layout.lines.map((line) => ({ ...line })) };
+
+  const firstFooterIndex = Math.min(labelIndex, urlIndex);
+  const removedHeight = layout.lines[labelIndex].heightMm + layout.lines[urlIndex].heightMm;
+  const footerSize = Math.min(layout.paperWidthMm <= 62 ? 7.5 : 9.5, layout.lines[urlIndex].size || 8);
+  const footerHeightMm = Math.max(4.4, footerSize * 0.55);
+  const footer: ReceiptPreviewLine = {
+    text: "Link: bit.ly/portal-kasir-rsi",
+    align: "center",
+    size: footerSize,
+    heightMm: footerHeightMm,
+  };
+  const lines = layout.lines.filter((_, index) => index !== labelIndex && index !== urlIndex);
+  lines.splice(Math.min(firstFooterIndex, lines.length), 0, footer);
+  return {
+    ...layout,
+    paperHeightMm: Math.max(30, layout.paperHeightMm - removedHeight + footerHeightMm),
+    lines,
+  };
+}
+
 /** Render the same line layout in a normal HTML document for mobile system printing. */
 export function buildReceiptPrintHTML(
   layout: ReceiptPreviewLayout,
@@ -326,7 +356,7 @@ export function buildReceiptPrintHTML(
       : line.rightText !== undefined
         ? `<span class="pair"><span>${esc(line.text)}</span><span>${esc(line.rightText)}</span></span>`
         : `<span class="text" style="text-align:${line.align || "left"}">${esc(line.text)}</span>`;
-    return `<div class="row${line.divider ? " divider-row" : ""}" style="height:${line.heightMm}mm;font-size:${fontSize}pt;font-weight:${line.bold ? 600 : 400}">${content}</div>`;
+    return `<div class="row${line.divider ? " divider-row" : ""}" style="height:${line.heightMm}mm;font-size:${fontSize}pt;font-weight:700">${content}</div>`;
   }).join("");
 
   return `<!doctype html>
@@ -339,9 +369,9 @@ export function buildReceiptPrintHTML(
   @page { size: ${layout.paperWidthMm}mm ${layout.paperHeightMm}mm; margin: 0; }
   * { box-sizing: border-box; }
   html, body { width: ${layout.paperWidthMm}mm; min-height: ${layout.paperHeightMm}mm; margin: 0; padding: 0; }
-  body { color: #000; background: #fff; font-family: Roboto, Arial, sans-serif; font-synthesis: none; }
+  body { color: #000; background: #fff; font-family: "Courier New", Courier, monospace; }
   .receipt { width: 100%; min-height: ${layout.paperHeightMm}mm; padding: ${layout.paddingMm}mm; overflow: hidden; }
-  .row { display: flex; width: 100%; align-items: center; overflow: hidden; line-height: 1.15; white-space: pre; }
+  .row { display: flex; width: 100%; align-items: center; overflow: hidden; line-height: 1; white-space: pre; font-weight: 700; }
   .text, .pair { display: block; width: 100%; overflow: hidden; }
   .pair { display: flex; justify-content: space-between; gap: 1mm; }
   .divider-row { align-items: center; }
@@ -379,7 +409,9 @@ export async function createReceiptPdf(
   const paperWidthMm = Number.isFinite(detectedPaperWidthMm)
     ? Math.min(120, Math.max(40, Number(detectedPaperWidthMm)))
     : readReceiptPrintSettings().paperWidthMm;
-  const layout = buildReceiptPreviewLayout(receipt, store, paperWidthMm, receiptFormat, detectedPaperHeightMm);
+  const layout = buildWebsiteReceiptPrintLayout(
+    buildReceiptPreviewLayout(receipt, store, paperWidthMm, receiptFormat, detectedPaperHeightMm),
+  );
   const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: [layout.paperWidthMm, layout.paperHeightMm], compress: true });
   pdf.setTextColor(0, 0, 0);
   pdf.setFont("courier", "bold");
@@ -580,12 +612,10 @@ export function buildReceiptPreviewLayout(
   addPair("Kembali", fmtCurrency(receipt.changeDue), { size: baseSize + 0.5 });
   // Keep the footer compact and slightly smaller so the URL fits reliably on
   // the 48 mm printable width of narrow thermal rolls.
-  const footerSize = Math.min(baseSize, paperWidthMm <= 62 ? 7.5 : 9.5);
-  const footerText = "Link: bit.ly/portal-kasir-rsi";
-  // Keep the label and URL on one final row so the printer's bottom cut/feed
-  // limit cannot leave the label visible while cutting off the URL row below.
-  lines.push({ text: footerText, align: "center", size: footerSize });
-    lineHeight = (line) => line.text === footerText
+  const footerSize = Math.min(baseSize, paperWidthMm <= 62 ? 8 : 9.5);
+  addWrapped("Link:", { align: "center", size: footerSize });
+  addWrapped("bit.ly/portal-kasir-rsi", { align: "center", size: footerSize });
+    lineHeight = (line) => line.text === "bit.ly/portal-kasir-rsi"
       ? Math.max(4.4, (line.size || baseSize) * 0.55)
       : Math.max(4.2, (line.size || baseSize) * 0.48);
   }

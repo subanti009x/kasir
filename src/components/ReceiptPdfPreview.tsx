@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bluetooth, CheckCircle2, Download, Loader2, Printer, RefreshCw, X } from "lucide-react";
-import { buildReceiptPreviewLayout, buildReceiptPrintHTML, createReceiptPdf, readReceiptPrintSettings, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
+import { buildAndroidReceiptPrintLayout, buildReceiptPreviewLayout, buildReceiptPrintHTML, buildWebsiteReceiptPrintLayout, createReceiptPdf, readReceiptPrintSettings, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
 import { connectClassicBluetoothPrinter, connectReceiptBluetoothPrinter, connectSelectedReceiptPrinter, disconnectReceiptPrinter, getPreviouslyAuthorizedClassicPrinters, getPreviouslyAuthorizedReceiptPrinters, isWebBluetoothAvailable, isWebSerialBluetoothAvailable, selectClassicBluetoothPrinter, selectReceiptBluetoothPrinter, sendReceiptToBluetoothPrinter, type ConnectedReceiptPrinter, type SelectedReceiptPrinter } from "@/lib/webBluetoothReceiptPrinter";
 import { connectAndroidBridgePrinter, disconnectAndroidBridgePrinter, printReceiptThroughAndroidBridge, readAndroidPrinterBridge, type AndroidBridgePrinter, type AndroidBridgeState } from "@/lib/androidPrinterBridge";
 import { useFeatures } from "@/lib/useFeatures";
@@ -158,6 +158,8 @@ export function ReceiptPdfPreview({
       ? printerReceiptWidthMm || selectedWindowsPaper.widthMm
       : (receiptFormat === "FAJAR_CLIENT" ? 48 : readReceiptPrintSettings().paperWidthMm);
   const previewLayout = buildReceiptPreviewLayout(receipt, store, effectiveWidth, receiptFormat);
+  const websitePrintLayout = buildWebsiteReceiptPrintLayout(previewLayout);
+  const androidPrintLayout = buildAndroidReceiptPrintLayout(websitePrintLayout);
   // Size the paper from its width, then let tall receipts scroll. Fitting the
   // entire roll into the viewport made 58 mm receipts look unnaturally tiny.
   const previewScale = Math.max(2, Math.min(8, (previewViewport.width - 64) / previewLayout.paperWidthMm));
@@ -526,7 +528,7 @@ export function ReceiptPdfPreview({
     setBluetoothError("");
     setPrintMessage("");
     try {
-      await sendReceiptToBluetoothPrinter(printer, previewLayout);
+      await sendReceiptToBluetoothPrinter(printer, websitePrintLayout);
       setPrintMessage(`Struk dikirim ke ${targetPrinterName}.`);
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "Struk gagal dikirim ke printer Bluetooth.";
@@ -598,7 +600,7 @@ export function ReceiptPdfPreview({
     setAndroidBridgeError("");
     setPrintMessage("");
     try {
-      const result = await printReceiptThroughAndroidBridge(previewLayout);
+      const result = await printReceiptThroughAndroidBridge(androidPrintLayout);
       setPrintMessage(`Struk dikirim ke ${result.printerName}.`);
       setAndroidBridgeState((current) => current ? { ...current, connected: true, printerName: result.printerName } : current);
     } catch (reason) {
@@ -653,7 +655,7 @@ export function ReceiptPdfPreview({
     };
 
     printWindow.document.open();
-    printWindow.document.write(buildReceiptPrintHTML(previewLayout, receiptFormat, fileName.replace(/\.pdf$/i, "")));
+    printWindow.document.write(buildReceiptPrintHTML(websitePrintLayout, receiptFormat, fileName.replace(/\.pdf$/i, "")));
     printWindow.document.close();
     printWindow.addEventListener("load", startPrint, { once: true });
     window.setTimeout(startPrint, 350);
@@ -858,8 +860,7 @@ export function ReceiptPdfPreview({
                   width: `${previewPaperWidth}px`,
                   height: `${previewPaperHeight}px`,
                   padding: `${previewLayout.paddingMm * previewScale}px`,
-                  fontFamily: "Roboto, Arial, sans-serif",
-                  fontSynthesis: "none",
+                  fontFamily: "'Courier New', Courier, monospace",
                 }}
               >
                 {previewLayout.lines.map((line, index) => {
@@ -871,8 +872,8 @@ export function ReceiptPdfPreview({
                       style={{
                         height: `${line.heightMm * previewScale}px`,
                         fontSize: `${fontSizePx}px`,
-                        lineHeight: 1.15,
-                        fontWeight: line.bold ? 600 : 400,
+                        lineHeight: 1,
+                        fontWeight: 700,
                       }}
                     >
                       {line.divider ? (

@@ -1,5 +1,5 @@
 import type { ReceiptPreviewLayout } from "@/lib/printReceipt";
-import { buildReceiptEscPosRaster } from "@/lib/webBluetoothReceiptPrinter";
+import { buildAndroidReceiptEscPosRaster } from "@/lib/webBluetoothReceiptPrinter";
 
 const BRIDGE_BASE_URL = "http://127.0.0.1:30458";
 
@@ -79,7 +79,7 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 export async function printReceiptThroughAndroidBridge(layout: ReceiptPreviewLayout): Promise<{ printerName: string }> {
-  const bytes = buildReceiptEscPosRaster(layout);
+  const bytes = buildAndroidReceiptEscPosRaster(layout);
   const result = await bridgeRequest("/print", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

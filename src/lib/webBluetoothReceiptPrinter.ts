@@ -15,8 +15,32 @@ export const RECEIPT_PRINTER_BLE_SERVICES = [
 const DOTS_PER_MM = 8; // 203 dpi class thermal head
 const SAFE_FALLBACK_CHUNK_BYTES = 20; // default ATT MTU payload
 const BLUETOOTH_SPP_SERVICE_UUID = "00001101-0000-1000-8000-00805f9b34fb";
-const THERMAL_BLACK_THRESHOLD = 176;
-const RASTER_STRIPE_ROWS = 128;
+type ReceiptRasterStyle = {
+  fontFamily: string;
+  regularWeight: number;
+  boldWeight: number;
+  strokeWidthDots: number;
+  blackThreshold: number;
+  stripeRows: number;
+};
+
+const WEBSITE_RECEIPT_RASTER_STYLE: ReceiptRasterStyle = {
+  fontFamily: '"Courier New", Courier, monospace',
+  regularWeight: 700,
+  boldWeight: 800,
+  strokeWidthDots: 0.55,
+  blackThreshold: 220,
+  stripeRows: 0,
+};
+
+const ANDROID_RECEIPT_RASTER_STYLE: ReceiptRasterStyle = {
+  fontFamily: "Roboto, Arial, sans-serif",
+  regularWeight: 400,
+  boldWeight: 600,
+  strokeWidthDots: 0,
+  blackThreshold: 176,
+  stripeRows: 128,
+};
 
 type BluetoothCharacteristicLike = {
   properties: { write?: boolean; writeWithoutResponse?: boolean };
@@ -260,8 +284,7 @@ export async function disconnectReceiptPrinter(printer?: ConnectedReceiptPrinter
   await printer.port.close().catch(() => undefined);
 }
 
-/** Rasterizes the same receipt line layout used by the on-screen preview. */
-export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Array {
+function buildReceiptEscPosRasterWithStyle(layout: ReceiptPreviewLayout, style: ReceiptRasterStyle): Uint8Array {
   if (typeof document === "undefined") throw new Error("Canvas tidak tersedia pada perangkat ini.");
   const widthDots = Math.ceil(layout.paperWidthMm * DOTS_PER_MM / 8) * 8;
   const heightDots = Math.ceil(layout.paperHeightMm * DOTS_PER_MM);
@@ -279,7 +302,16 @@ export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Arr
   context.strokeStyle = "#000";
   context.textBaseline = "middle";
   context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = "high";
+  if (style.fontFamily.startsWith("Roboto")) context.imageSmoothingQuality = "high";
+  context.lineJoin = "round";
+
+  const drawThermalText = (text: string, x: number, y: number, maxWidth: number) => {
+    if (style.strokeWidthDots > 0) {
+      context.lineWidth = style.strokeWidthDots;
+      context.strokeText(text, x, y, maxWidth);
+    }
+    context.fillText(text, x, y, maxWidth);
+  };
 
   const left = layout.paddingMm * DOTS_PER_MM;
   const right = widthDots - left;
@@ -297,21 +329,18 @@ export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Arr
       context.setLineDash([]);
     } else {
       const fontDots = Math.max(12, (line.size || 8) * 25.4 / 72 * DOTS_PER_MM);
-      // Android provides Roboto as a system font. Avoid outlining glyphs and
-      // use a regular weight for body text so the 1-bit thermal raster stays
-      // readable without filling in small counters (e.g. 6, 8, and 9).
-      context.font = `${line.bold ? "600" : "400"} ${fontDots}px Roboto, Arial, sans-serif`;
+      context.font = `${line.bold ? style.boldWeight : style.regularWeight} ${fontDots}px ${style.fontFamily}`;
       context.fillStyle = "#000";
       const baseline = y + lineHeight / 2 + fontDots * 0.04;
       if (line.rightText !== undefined) {
         context.textAlign = "left";
-        context.fillText(line.text, left, baseline, Math.max(1, (right - left) * 0.58));
+        drawThermalText(line.text, left, baseline, Math.max(1, (right - left) * 0.58));
         context.textAlign = "right";
-        context.fillText(line.rightText, right, baseline, Math.max(1, (right - left) * 0.5));
+        drawThermalText(line.rightText, right, baseline, Math.max(1, (right - left) * 0.5));
       } else {
         context.textAlign = line.align || "left";
         const x = line.align === "center" ? widthDots / 2 : line.align === "right" ? right : left;
-        context.fillText(line.text, x, baseline, right - left);
+        drawThermalText(line.text, x, baseline, right - left);
       }
     }
     y += lineHeight;
@@ -324,21 +353,19 @@ export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Arr
     for (let col = 0; col < widthDots; col += 1) {
       const pixel = (row * widthDots + col) * 4;
       const luminance = data[pixel] * 0.299 + data[pixel + 1] * 0.587 + data[pixel + 2] * 0.114;
-      if (data[pixel + 3] > 0 && luminance < THERMAL_BLACK_THRESHOLD) {
+      if (data[pixel + 3] > 0 && luminance < style.blackThreshold) {
         raster[row * rowBytes + Math.floor(col / 8)] |= 0x80 >> (col % 8);
       }
     }
   }
 
-  // Send shorter image bands instead of one tall raster command. Some compact
-  // Bluetooth thermal printers have small receive buffers and silently drop
-  // the last rows of a long image, which commonly removes the receipt URL.
-  const stripeCount = Math.ceil(heightDots / RASTER_STRIPE_ROWS);
+  const stripeRows = style.stripeRows > 0 ? style.stripeRows : heightDots;
+  const stripeCount = Math.ceil(heightDots / stripeRows);
   const command = new Uint8Array(2 + raster.length + stripeCount * 8);
   command.set([0x1b, 0x40], 0); // ESC @ initialize once
   let commandOffset = 2;
-  for (let stripeTop = 0; stripeTop < heightDots; stripeTop += RASTER_STRIPE_ROWS) {
-    const stripeHeight = Math.min(RASTER_STRIPE_ROWS, heightDots - stripeTop);
+  for (let stripeTop = 0; stripeTop < heightDots; stripeTop += stripeRows) {
+    const stripeHeight = Math.min(stripeRows, heightDots - stripeTop);
     command.set([
       0x1d, 0x76, 0x30, 0x00, // GS v 0, normal density
       rowBytes & 0xff, (rowBytes >> 8) & 0xff,
@@ -351,6 +378,16 @@ export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Arr
     commandOffset += stripeEnd - stripeStart;
   }
   return command;
+}
+
+/** Rasterize a website-selected thermal print using its website font profile. */
+export function buildReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Array {
+  return buildReceiptEscPosRasterWithStyle(layout, WEBSITE_RECEIPT_RASTER_STYLE);
+}
+
+/** Rasterize the Android Bridge output independently from the website preview. */
+export function buildAndroidReceiptEscPosRaster(layout: ReceiptPreviewLayout): Uint8Array {
+  return buildReceiptEscPosRasterWithStyle(layout, ANDROID_RECEIPT_RASTER_STYLE);
 }
 
 async function writeReceiptPrinterBytes(printer: ConnectedReceiptPrinter, command: Uint8Array): Promise<void> {
