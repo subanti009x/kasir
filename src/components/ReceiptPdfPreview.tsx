@@ -160,11 +160,13 @@ export function ReceiptPdfPreview({
   const previewLayout = buildReceiptPreviewLayout(receipt, store, effectiveWidth, receiptFormat);
   const websitePrintLayout = buildWebsiteReceiptPrintLayout(previewLayout);
   const androidPrintLayout = buildAndroidReceiptPrintLayout(websitePrintLayout);
+  const visiblePreviewLayout = androidDevice ? androidPrintLayout : previewLayout;
+  const previewFontFamily = androidDevice ? "Roboto, Arial, sans-serif" : "'Courier New', Courier, monospace";
   // Size the paper from its width, then let tall receipts scroll. Fitting the
   // entire roll into the viewport made 58 mm receipts look unnaturally tiny.
-  const previewScale = Math.max(2, Math.min(8, (previewViewport.width - 64) / previewLayout.paperWidthMm));
-  const previewPaperWidth = previewLayout.paperWidthMm * previewScale;
-  const previewPaperHeight = previewLayout.paperHeightMm * previewScale;
+  const previewScale = Math.max(2, Math.min(8, (previewViewport.width - 64) / visiblePreviewLayout.paperWidthMm));
+  const previewPaperWidth = visiblePreviewLayout.paperWidthMm * previewScale;
+  const previewPaperHeight = visiblePreviewLayout.paperHeightMm * previewScale;
 
   const loadWindowsPrinters = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
     const cached = readWindowsPrinterCache();
@@ -854,17 +856,18 @@ export function ReceiptPdfPreview({
             <div className="flex min-h-full min-w-full items-start justify-center py-2">
               <div
                 role="img"
-                aria-label={`Pratinjau struk pada kertas ${previewLayout.paperWidthMm.toFixed(1)} x ${previewLayout.paperHeightMm.toFixed(1)} milimeter`}
+                aria-label={`Pratinjau struk pada kertas ${visiblePreviewLayout.paperWidthMm.toFixed(1)} x ${visiblePreviewLayout.paperHeightMm.toFixed(1)} milimeter`}
                 className="shrink-0 overflow-hidden bg-white text-black shadow-lg ring-1 ring-black/10"
                 style={{
                   width: `${previewPaperWidth}px`,
                   height: `${previewPaperHeight}px`,
-                  padding: `${previewLayout.paddingMm * previewScale}px`,
-                  fontFamily: "'Courier New', Courier, monospace",
+                  padding: `${visiblePreviewLayout.paddingMm * previewScale}px`,
+                  fontFamily: previewFontFamily,
+                  WebkitFontSmoothing: androidDevice ? "antialiased" : undefined,
                 }}
               >
-                {previewLayout.lines.map((line, index) => {
-                  const fontSizePx = (line.size || (previewLayout.paperWidthMm <= 62 ? (receiptFormat === "FAJAR_CLIENT" ? 8.5 : 8) : (receiptFormat === "FAJAR_CLIENT" ? 10.5 : 9))) * 0.3528 * previewScale;
+                {visiblePreviewLayout.lines.map((line, index) => {
+                  const fontSizePx = (line.size || (visiblePreviewLayout.paperWidthMm <= 62 ? (receiptFormat === "FAJAR_CLIENT" ? 8.5 : 8) : (receiptFormat === "FAJAR_CLIENT" ? 10.5 : 9))) * 0.3528 * previewScale;
                   return (
                     <div
                       key={`${index}-${line.text}`}
@@ -873,7 +876,7 @@ export function ReceiptPdfPreview({
                         height: `${line.heightMm * previewScale}px`,
                         fontSize: `${fontSizePx}px`,
                         lineHeight: 1,
-                        fontWeight: 700,
+                        fontWeight: androidDevice ? (line.bold ? 600 : 400) : 700,
                       }}
                     >
                       {line.divider ? (

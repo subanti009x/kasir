@@ -78,7 +78,7 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export async function printReceiptThroughAndroidBridge(layout: ReceiptPreviewLayout): Promise<{ printerName: string }> {
+async function printAndroidBridgeRaster(layout: ReceiptPreviewLayout): Promise<{ printerName: string }> {
   const bytes = buildAndroidReceiptEscPosRaster(layout);
   const result = await bridgeRequest("/print", {
     method: "POST",
@@ -86,4 +86,41 @@ export async function printReceiptThroughAndroidBridge(layout: ReceiptPreviewLay
     body: JSON.stringify({ dataBase64: toBase64(bytes) }),
   });
   return { printerName: typeof result.printerName === "string" ? result.printerName : "Printer Bluetooth" };
+}
+
+/**
+ * Send the Android footer as its own small raster job. Some Bluetooth thermal
+ * printers drop the tail of a large raster payload; isolating the final two
+ * lines keeps both `Link:` and its URL intact without changing website output.
+ */
+export async function printReceiptThroughAndroidBridge(layout: ReceiptPreviewLayout): Promise<{ printerName: string }> {
+  const labelIndex = layout.lines.findIndex((line) => line.text === "Link:");
+  const urlIndex = layout.lines.findIndex((line) => line.text === "bit.ly/portal-kasir-rsi");
+  if (labelIndex < 0 || urlIndex < 0) return printAndroidBridgeRaster(layout);
+
+  const footerIndexes = new Set([labelIndex, urlIndex]);
+  const bodyLines = layout.lines.filter((_, index) => !footerIndexes.has(index));
+  const footerLines = [layout.lines[labelIndex], layout.lines[urlIndex]];
+  const bodyHeightMm = bodyLines.reduce((height, line) => height + line.heightMm, 0);
+  const footerHeightMm = footerLines.reduce((height, line) => height + line.heightMm, 0);
+  const bodyLayout: ReceiptPreviewLayout = {
+    ...layout,
+    paperHeightMm: Math.max(8, layout.paddingMm + bodyHeightMm + 0.8),
+    cutGapMm: 0.8,
+    lines: bodyLines,
+  };
+  const footerPaddingMm = Math.min(layout.paddingMm, 1);
+  const footerLayout: ReceiptPreviewLayout = {
+    ...layout,
+    paddingMm: footerPaddingMm,
+    paperHeightMm: Math.max(10, footerPaddingMm + footerHeightMm + 2),
+    cutGapMm: 2,
+    lines: footerLines,
+  };
+
+  if (bodyLines.length > 0) {
+    await printAndroidBridgeRaster(bodyLayout);
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 160));
+  }
+  return printAndroidBridgeRaster(footerLayout);
 }

@@ -314,27 +314,27 @@ export function buildWebsiteReceiptPrintLayout(layout: ReceiptPreviewLayout): Re
   return { ...layout, lines: layout.lines.map((line) => ({ ...line })) };
 }
 
-/** Android Bridge prints a compact footer on one row; the website preview keeps its two-row footer. */
+/** Android Bridge keeps its own two-row footer and spacing, separate from website printing. */
 export function buildAndroidReceiptPrintLayout(layout: ReceiptPreviewLayout): ReceiptPreviewLayout {
   const labelIndex = layout.lines.findIndex((line) => line.text === "Link:");
   const urlIndex = layout.lines.findIndex((line) => line.text === "bit.ly/portal-kasir-rsi");
   if (labelIndex < 0 || urlIndex < 0) return { ...layout, lines: layout.lines.map((line) => ({ ...line })) };
 
   const firstFooterIndex = Math.min(labelIndex, urlIndex);
-  const removedHeight = layout.lines[labelIndex].heightMm + layout.lines[urlIndex].heightMm;
-  const footerSize = Math.min(layout.paperWidthMm <= 62 ? 7.5 : 9.5, layout.lines[urlIndex].size || 8);
-  const footerHeightMm = Math.max(4.4, footerSize * 0.55);
-  const footer: ReceiptPreviewLine = {
-    text: "Link: bit.ly/portal-kasir-rsi",
-    align: "center",
-    size: footerSize,
-    heightMm: footerHeightMm,
-  };
+  const footerLines = [layout.lines[labelIndex], layout.lines[urlIndex]].map((line) => ({
+    ...line,
+    align: "center" as const,
+    heightMm: Math.max(4.8, line.heightMm),
+  }));
   const lines = layout.lines.filter((_, index) => index !== labelIndex && index !== urlIndex);
-  lines.splice(Math.min(firstFooterIndex, lines.length), 0, footer);
+  lines.splice(Math.min(firstFooterIndex, lines.length), 0, ...footerLines);
+  const contentHeightMm = lines.reduce((height, line) => height + line.heightMm, 0);
   return {
     ...layout,
-    paperHeightMm: Math.max(30, layout.paperHeightMm - removedHeight + footerHeightMm),
+    paperHeightMm: Math.max(
+      layout.paperHeightMm,
+      layout.paddingMm + contentHeightMm + layout.cutGapMm,
+    ),
     lines,
   };
 }
