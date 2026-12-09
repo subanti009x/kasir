@@ -580,10 +580,12 @@ export function buildReceiptPreviewLayout(
   addPair("Kembali", fmtCurrency(receipt.changeDue), { size: baseSize + 0.5 });
   // Keep the footer compact and slightly smaller so the URL fits reliably on
   // the 48 mm printable width of narrow thermal rolls.
-  const footerSize = Math.min(baseSize, paperWidthMm <= 62 ? 8 : 9.5);
-  addWrapped("Link:", { align: "center", size: footerSize });
-  addWrapped("bit.ly/portal-kasir-rsi", { align: "center", size: footerSize });
-    lineHeight = (line) => line.text === "bit.ly/portal-kasir-rsi"
+  const footerSize = Math.min(baseSize, paperWidthMm <= 62 ? 7.5 : 9.5);
+  const footerText = "Link: bit.ly/portal-kasir-rsi";
+  // Keep the label and URL on one final row so the printer's bottom cut/feed
+  // limit cannot leave the label visible while cutting off the URL row below.
+  lines.push({ text: footerText, align: "center", size: footerSize });
+    lineHeight = (line) => line.text === footerText
       ? Math.max(4.4, (line.size || baseSize) * 0.55)
       : Math.max(4.2, (line.size || baseSize) * 0.48);
   }
