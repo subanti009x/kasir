@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Bluetooth, CheckCircle2, Download, Loader2, Printer, RefreshCw, X } from "lucide-react";
 import { buildReceiptPreviewLayout, buildReceiptPrintHTML, createReceiptPdf, readReceiptPrintSettings, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
 import { connectClassicBluetoothPrinter, connectReceiptBluetoothPrinter, connectSelectedReceiptPrinter, disconnectReceiptPrinter, getPreviouslyAuthorizedClassicPrinters, getPreviouslyAuthorizedReceiptPrinters, isWebBluetoothAvailable, isWebSerialBluetoothAvailable, selectClassicBluetoothPrinter, selectReceiptBluetoothPrinter, sendReceiptToBluetoothPrinter, type ConnectedReceiptPrinter, type SelectedReceiptPrinter } from "@/lib/webBluetoothReceiptPrinter";
+import { connectAndroidBridgePrinter, disconnectAndroidBridgePrinter, printReceiptThroughAndroidBridge, readAndroidPrinterBridge, type AndroidBridgePrinter, type AndroidBridgeState } from "@/lib/androidPrinterBridge";
 import { useFeatures } from "@/lib/useFeatures";
 import { useAuth } from "@/lib/auth";
 
@@ -103,6 +104,7 @@ export function ReceiptPdfPreview({
 }) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [mobileDevice, setMobileDevice] = useState(false);
+  const [androidDevice, setAndroidDevice] = useState(false);
   const [windowsDevice, setWindowsDevice] = useState(false);
   const [error, setError] = useState("");
   const [printing, setPrinting] = useState(false);
@@ -124,6 +126,10 @@ export function ReceiptPdfPreview({
   const [pendingBluetoothPrinter, setPendingBluetoothPrinter] = useState<SelectedReceiptPrinter | null>(null);
   const [bluetoothBusy, setBluetoothBusy] = useState(false);
   const [bluetoothError, setBluetoothError] = useState("");
+  const [androidBridgeState, setAndroidBridgeState] = useState<AndroidBridgeState | null>(null);
+  const [androidBridgeSelectedAddress, setAndroidBridgeSelectedAddress] = useState("");
+  const [androidBridgeBusy, setAndroidBridgeBusy] = useState(false);
+  const [androidBridgeError, setAndroidBridgeError] = useState("");
   const [previewViewport, setPreviewViewport] = useState({ width: 900, height: 650 });
   const previewViewportRef = useRef<HTMLDivElement>(null);
   const bluetoothPrinterRef = useRef<ConnectedReceiptPrinter | null>(null);
@@ -312,10 +318,44 @@ export function ReceiptPdfPreview({
     const bluetoothAvailable = isWebBluetoothAvailable();
     const serialAvailable = isWebSerialBluetoothAvailable();
     setMobileDevice(mobile);
+    setAndroidDevice(/android/i.test(navigator.userAgent));
     setWebBluetoothAvailable(bluetoothAvailable);
     setWebSerialAvailable(serialAvailable);
     setBluetoothTransport(serialAvailable ? "serial" : "ble");
   }, []);
+
+  useEffect(() => {
+    if (!androidDevice) return;
+    let active = true;
+    const syncBridgeStatus = async () => {
+      try {
+        const state = await readAndroidPrinterBridge();
+        if (!active) return;
+        setAndroidBridgeState(state);
+        setAndroidBridgeSelectedAddress((current) => {
+          const connected = state.printers.find((printer) => printer.address === state.printerAddress);
+          if (connected) return connected.address;
+          if (current && state.printers.some((printer) => printer.address === current)) return current;
+          return state.printers[0]?.address || "";
+        });
+      } catch {
+        // A missing bridge is normal until the companion APK service is started.
+        // Keep the manual discovery button available without a noisy error on open.
+      }
+    };
+    void syncBridgeStatus();
+    const onFocus = () => void syncBridgeStatus();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void syncBridgeStatus();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [androidDevice]);
 
   useEffect(() => {
     if (!windowsDevice) return;
@@ -353,7 +393,7 @@ export function ReceiptPdfPreview({
   }, [windowsDevice, loadWindowsPrinters]);
 
   useEffect(() => {
-    if (!mobileDevice || (!webBluetoothAvailable && !webSerialAvailable)) return;
+    if (!mobileDevice || androidDevice || (!webBluetoothAvailable && !webSerialAvailable)) return;
     let active = true;
     const restoreLastPrinter = async () => {
       try {
@@ -387,7 +427,7 @@ export function ReceiptPdfPreview({
     return () => {
       active = false;
     };
-  }, [mobileDevice, webBluetoothAvailable, webSerialAvailable, watchPrinterConnection]);
+  }, [mobileDevice, androidDevice, webBluetoothAvailable, webSerialAvailable, watchPrinterConnection]);
 
   useEffect(() => () => {
     const printer = bluetoothPrinterRef.current;
@@ -500,6 +540,75 @@ export function ReceiptPdfPreview({
     }
   }
 
+  async function refreshAndroidPrinterBridge() {
+    setAndroidBridgeBusy(true);
+    setAndroidBridgeError("");
+    try {
+      const state = await readAndroidPrinterBridge();
+      setAndroidBridgeState(state);
+      const selected = state.printers.find((printer) => printer.address === state.printerAddress)
+        || state.printers.find((printer) => printer.address === androidBridgeSelectedAddress)
+        || state.printers[0];
+      setAndroidBridgeSelectedAddress(selected?.address || "");
+      if (!state.running) setAndroidBridgeError("Bridge merespons, tetapi layanan printer belum aktif. Buka APK pendamping dan aktifkan layanan printer.");
+      else if (state.connected) setPrintMessage(`Printer ${state.printerName} terhubung melalui bridge Android.`);
+      else if (state.printers.length === 0) setAndroidBridgeError("Belum ada perangkat paired. Pair printer melalui Pengaturan Bluetooth Android, lalu muat ulang daftar.");
+    } catch (reason) {
+      setAndroidBridgeState(null);
+      setAndroidBridgeError(reason instanceof Error ? reason.message : "Printer Bridge Android tidak dapat dihubungi.");
+    } finally {
+      setAndroidBridgeBusy(false);
+    }
+  }
+
+  async function connectAndroidPrinter() {
+    if (!androidBridgeSelectedAddress) {
+      setAndroidBridgeError("Pilih printer paired terlebih dahulu.");
+      return;
+    }
+    setAndroidBridgeBusy(true);
+    setAndroidBridgeError("");
+    try {
+      const connected = await connectAndroidBridgePrinter(androidBridgeSelectedAddress);
+      setPrintMessage(`Printer ${connected.printerName} terhubung melalui bridge Android.`);
+      await refreshAndroidPrinterBridge();
+    } catch (reason) {
+      setAndroidBridgeError(reason instanceof Error ? reason.message : "Printer Bluetooth tidak dapat dihubungkan.");
+    } finally {
+      setAndroidBridgeBusy(false);
+    }
+  }
+
+  async function disconnectAndroidPrinter() {
+    setAndroidBridgeBusy(true);
+    setAndroidBridgeError("");
+    try {
+      await disconnectAndroidBridgePrinter();
+      setPrintMessage("Koneksi printer bridge Android diputus.");
+      await refreshAndroidPrinterBridge();
+    } catch (reason) {
+      setAndroidBridgeError(reason instanceof Error ? reason.message : "Koneksi printer tidak dapat diputus.");
+    } finally {
+      setAndroidBridgeBusy(false);
+    }
+  }
+
+  async function printToAndroidBridge() {
+    setPrinting(true);
+    setAndroidBridgeError("");
+    setPrintMessage("");
+    try {
+      const result = await printReceiptThroughAndroidBridge(previewLayout);
+      setPrintMessage(`Struk dikirim ke ${result.printerName}.`);
+      setAndroidBridgeState((current) => current ? { ...current, connected: true, printerName: result.printerName } : current);
+    } catch (reason) {
+      setAndroidBridgeError(reason instanceof Error ? reason.message : "Struk gagal dikirim melalui bridge Android.");
+      setAndroidBridgeState((current) => current ? { ...current, connected: false } : current);
+    } finally {
+      setPrinting(false);
+    }
+  }
+
   useEffect(() => {
     if (featuresLoading) return;
     let active = true;
@@ -565,7 +674,16 @@ export function ReceiptPdfPreview({
           {pdfUrl && <a href={pdfUrl} download={fileName} className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
             <Download size={15} /> Unduh PDF
           </a>}
-          {mobileDevice && (webBluetoothAvailable || webSerialAvailable) && bluetoothConnected ? (
+          {androidDevice ? androidBridgeState?.connected ? (
+            <button type="button" onClick={() => void printToAndroidBridge()} disabled={printing} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
+              {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
+              {printing ? "Mengirim..." : "Print"}
+            </button>
+          ) : (
+            <button type="button" disabled className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-300 px-3 text-sm font-semibold text-white" title="Hubungkan printer melalui APK pendamping terlebih dahulu">
+              <Printer size={15} /> Print
+            </button>
+          ) : mobileDevice && !androidDevice && (webBluetoothAvailable || webSerialAvailable) && bluetoothConnected ? (
             <button type="button" onClick={() => void printToBluetoothPrinter()} disabled={printing} className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
               {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
               {printing ? "Mengirim..." : "Print"}
@@ -585,7 +703,44 @@ export function ReceiptPdfPreview({
           </button>
         </header>
 
-        {mobileDevice && (webBluetoothAvailable || webSerialAvailable) ? (
+        {androidDevice && (
+          <div className="grid gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:px-5">
+            <div className="min-w-0">
+              <p className="inline-flex items-center gap-2 text-sm font-semibold text-slate-800">
+                {androidBridgeState?.connected ? <CheckCircle2 size={16} className="text-teal-700" /> : <Bluetooth size={16} className="text-slate-500" />}
+                {androidBridgeState?.connected ? `Connected: ${androidBridgeState.printerName}` : "Printer Bridge Android"}
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">Buka APK pendamping, aktifkan layanan printer, lalu izinkan akses jaringan lokal Chrome. Printer harus sudah paired di Pengaturan Bluetooth Android dan mendukung Bluetooth Classic SPP/ESC/POS.</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+              <a href="intent://open#Intent;scheme=portalkasirprinter;package=id.portalkasir.rsi.printerbridge;end" className="inline-flex h-10 items-center rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">Buka APK pendamping</a>
+              <button type="button" onClick={() => void refreshAndroidPrinterBridge()} disabled={androidBridgeBusy} className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                {androidBridgeBusy ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
+                {androidBridgeBusy ? "Memeriksa..." : "Cari printer"}
+              </button>
+            </div>
+            {androidBridgeState?.printers.length ? <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+              <label className="min-w-56 flex-1 text-xs font-semibold text-slate-600">
+                Printer Bluetooth paired
+                <select value={androidBridgeSelectedAddress} onChange={(event) => setAndroidBridgeSelectedAddress(event.target.value)} disabled={androidBridgeBusy || androidBridgeState.connected} className="mt-1 block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100">
+                  {androidBridgeState.printers.map((printer: AndroidBridgePrinter) => <option key={printer.address} value={printer.address}>{printer.name}{printer.connected ? " (Connected)" : ""}</option>)}
+                </select>
+              </label>
+              {androidBridgeState.connected ? (
+                <button type="button" onClick={() => void disconnectAndroidPrinter()} disabled={androidBridgeBusy || printing} className="mt-4 inline-flex h-10 items-center rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 disabled:opacity-50">Putuskan</button>
+              ) : (
+                <button type="button" onClick={() => void connectAndroidPrinter()} disabled={androidBridgeBusy} className="mt-4 inline-flex h-10 items-center gap-2 rounded-lg bg-slate-950 px-4 text-sm font-semibold text-white disabled:opacity-50">
+                  {androidBridgeBusy ? <Loader2 size={15} className="animate-spin" /> : <Bluetooth size={15} />}
+                  Connect
+                </button>
+              )}
+            </div> : null}
+            {androidBridgeError && <p role="alert" className="text-xs leading-relaxed text-amber-700 sm:col-span-2">{androidBridgeError}</p>}
+            {printMessage && androidBridgeState?.connected && <p role="status" className="text-xs leading-relaxed text-slate-600 sm:col-span-2">{printMessage}</p>}
+          </div>
+        )}
+
+        {mobileDevice && !androidDevice && (webBluetoothAvailable || webSerialAvailable) ? (
           <div className="grid gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:px-5">
             <div className="min-w-0">
               <p className="inline-flex items-center gap-2 text-sm font-semibold text-slate-800">
