@@ -89,36 +89,10 @@ async function printAndroidBridgeRaster(layout: ReceiptPreviewLayout): Promise<{
 }
 
 /**
- * Send the Android footer as its own small raster job. Some Bluetooth thermal
- * printers drop the tail of a large raster payload; isolating the final line
- * keeps the full `Link: bit.ly/portal-kasir-rsi` text intact.
+ * Keep body and footer in one ordered Bridge request. The Android Bridge can
+ * acknowledge separate requests before the printer has finished the first
+ * stream, which caused the isolated footer job to be omitted on some devices.
  */
 export async function printReceiptThroughAndroidBridge(layout: ReceiptPreviewLayout): Promise<{ printerName: string }> {
-  const footerIndex = layout.lines.findIndex((line) => line.text === "Link: bit.ly/portal-kasir-rsi");
-  if (footerIndex < 0) return printAndroidBridgeRaster(layout);
-
-  const bodyLines = layout.lines.filter((_, index) => index !== footerIndex);
-  const footerLines = [layout.lines[footerIndex]];
-  const bodyHeightMm = bodyLines.reduce((height, line) => height + line.heightMm, 0);
-  const footerHeightMm = footerLines.reduce((height, line) => height + line.heightMm, 0);
-  const bodyLayout: ReceiptPreviewLayout = {
-    ...layout,
-    paperHeightMm: Math.max(8, layout.paddingMm + bodyHeightMm + 0.8),
-    cutGapMm: 0.8,
-    lines: bodyLines,
-  };
-  const footerPaddingMm = Math.min(layout.paddingMm, 1);
-  const footerLayout: ReceiptPreviewLayout = {
-    ...layout,
-    paddingMm: footerPaddingMm,
-    paperHeightMm: Math.max(7, footerPaddingMm + footerHeightMm + 1.5),
-    cutGapMm: 1.5,
-    lines: footerLines,
-  };
-
-  if (bodyLines.length > 0) {
-    await printAndroidBridgeRaster(bodyLayout);
-    await new Promise<void>((resolve) => window.setTimeout(resolve, 160));
-  }
-  return printAndroidBridgeRaster(footerLayout);
+  return printAndroidBridgeRaster(layout);
 }
