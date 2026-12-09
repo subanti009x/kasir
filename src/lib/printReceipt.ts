@@ -152,7 +152,7 @@ export function buildReceiptHTML(receipt: ReceiptData, store: StoreInfo, printSe
   }
   .store-info {
     font-size: ${11 * scale}px;
-    color: #333;
+    color: #000;
     margin-bottom: 2px;
   }
   .divider {
@@ -166,7 +166,7 @@ export function buildReceiptHTML(receipt: ReceiptData, store: StoreInfo, printSe
   }
   .meta {
     font-size: ${11 * scale}px;
-    color: #333;
+    color: #000;
   }
   table {
     width: 100%;
@@ -179,7 +179,7 @@ export function buildReceiptHTML(receipt: ReceiptData, store: StoreInfo, printSe
   }
   .item-detail {
     font-size: ${11 * scale}px;
-    color: #333;
+    color: #000;
     padding-left: 8px;
   }
   .item-price {
@@ -203,7 +203,7 @@ export function buildReceiptHTML(receipt: ReceiptData, store: StoreInfo, printSe
     text-align: center;
     font-size: ${11 * scale}px;
     margin-top: ${8 * scale}px;
-    color: #555;
+    color: #000;
   }
   .footer .thank-you {
     font-size: ${13 * scale}px;
@@ -325,7 +325,7 @@ export function buildReceiptPrintHTML(
       : line.rightText !== undefined
         ? `<span class="pair"><span>${esc(line.text)}</span><span>${esc(line.rightText)}</span></span>`
         : `<span class="text" style="text-align:${line.align || "left"}">${esc(line.text)}</span>`;
-    return `<div class="row${line.divider ? " divider-row" : ""}" style="height:${line.heightMm}mm;font-size:${fontSize}pt;font-weight:${line.bold ? 700 : 400}">${content}</div>`;
+    return `<div class="row${line.divider ? " divider-row" : ""}" style="height:${line.heightMm}mm;font-size:${fontSize}pt;font-weight:700">${content}</div>`;
   }).join("");
 
   return `<!doctype html>
@@ -340,7 +340,7 @@ export function buildReceiptPrintHTML(
   html, body { width: ${layout.paperWidthMm}mm; min-height: ${layout.paperHeightMm}mm; margin: 0; padding: 0; }
   body { color: #000; background: #fff; font-family: "Courier New", Courier, monospace; }
   .receipt { width: 100%; min-height: ${layout.paperHeightMm}mm; padding: ${layout.paddingMm}mm; overflow: hidden; }
-  .row { display: flex; width: 100%; align-items: center; overflow: hidden; line-height: 1; white-space: pre; }
+  .row { display: flex; width: 100%; align-items: center; overflow: hidden; line-height: 1; white-space: pre; font-weight: 700; }
   .text, .pair { display: block; width: 100%; overflow: hidden; }
   .pair { display: flex; justify-content: space-between; gap: 1mm; }
   .divider-row { align-items: center; }
@@ -380,7 +380,8 @@ export async function createReceiptPdf(
     : readReceiptPrintSettings().paperWidthMm;
   const layout = buildReceiptPreviewLayout(receipt, store, paperWidthMm, receiptFormat, detectedPaperHeightMm);
   const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: [layout.paperWidthMm, layout.paperHeightMm], compress: true });
-  pdf.setFont("courier", "normal");
+  pdf.setTextColor(0, 0, 0);
+  pdf.setFont("courier", "bold");
   const isFajar = receiptFormat === "FAJAR_CLIENT";
   const defaultFontSize = layout.paperWidthMm <= 62 ? 8 : 9;
   let y = isFajar ? layout.paddingMm : layout.paddingMm + defaultFontSize * 25.4 / 72;
@@ -394,7 +395,7 @@ export async function createReceiptPdf(
       pdf.line(layout.paddingMm, dividerY, layout.paperWidthMm - layout.paddingMm, dividerY);
       pdf.setLineDashPattern([], 0);
     } else if (line.text) {
-      pdf.setFont("courier", line.bold ? "bold" : "normal");
+      pdf.setFont("courier", "bold");
       pdf.setFontSize(size);
       const baseline = isFajar ? y + lineHeightMm * 0.82 : y;
       if (line.rightText !== undefined) {

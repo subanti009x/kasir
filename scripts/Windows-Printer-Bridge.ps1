@@ -259,7 +259,8 @@ function Print-Receipt($InputData) {
     foreach ($line in $lines) {
       $lineSize = if ($line.fontSize) { [single]$line.fontSize } else { [single]$fontSize }
       $lineHeight = [Math]::Max(4.2, $lineSize * 0.48) * 72 / 25.4
-      $fontStyle = if ($line.bold) { [System.Drawing.FontStyle]::Bold } else { [System.Drawing.FontStyle]::Regular }
+      # Thermal output needs dense black glyphs to remain readable on roll paper.
+      $fontStyle = [System.Drawing.FontStyle]::Bold
       $font = [System.Drawing.Font]::new($fontFamily, $lineSize, $fontStyle, [System.Drawing.GraphicsUnit]::Point)
       $format = [System.Drawing.StringFormat]::new()
       switch ($line.align) {

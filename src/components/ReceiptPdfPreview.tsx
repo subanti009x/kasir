@@ -584,7 +584,7 @@ export function ReceiptPdfPreview({
                         height: `${line.heightMm * previewScale}px`,
                         fontSize: `${fontSizePx}px`,
                         lineHeight: 1,
-                        fontWeight: line.bold ? 700 : 400,
+                        fontWeight: 700,
                       }}
                     >
                       {line.divider ? (
