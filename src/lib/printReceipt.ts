@@ -622,10 +622,11 @@ export function buildReceiptPreviewLayout(
   }).filter(Boolean).join(" + ") || "Cash";
   const cashierMeta = dateText.length + cashier.length + 1 <= maxColumns;
 
-  // These details belong to the Fajar-only receipt template, not the shared store receipt.
+  // Keep the Fajar receipt layout, but source contact details from the current
+  // store profile so the receipt reflects the tenant's saved information.
   addWrapped("Toko Fajar", { align: "center", bold: true, size: baseSize + 4 });
-  addWrapped("M737+XG5, Panyingkiran Kidul, Kec. Cantigi, Kabupaten Indramayu, Jawa Barat 45258, Indonesia", { align: "center", size: Math.max(8, baseSize - 1) });
-  addWrapped("+62 823 93495020", { align: "center", size: Math.max(8, baseSize - 1) });
+  addWrapped(store.address, { align: "center", size: Math.max(8, baseSize - 1) });
+  addWrapped(store.phone, { align: "center", size: Math.max(8, baseSize - 1) });
   divider();
   if (cashierMeta) addPair(dateText, cashier, { size: baseSize });
   else {

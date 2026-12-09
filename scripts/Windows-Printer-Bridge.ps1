@@ -211,8 +211,8 @@ function Print-Receipt($InputData) {
   $storeName = if ($fajarFormat) { 'Toko Fajar' } else { [string]$store.name }
   if ($fajarFormat) {
     Add-WrappedLine -Lines $lines -Text $storeName -Columns $columns -Align 'center' -Bold $true -FontSize ($fontSize + 4) -BaseFontSize $fontSize
-    Add-WrappedLine -Lines $lines -Text 'M737+XG5, Panyingkiran Kidul, Kec. Cantigi, Kabupaten Indramayu, Jawa Barat 45258, Indonesia' -Columns $columns -Align 'center' -FontSize ([Math]::Max(8, $fontSize - 1)) -BaseFontSize $fontSize
-    Add-WrappedLine -Lines $lines -Text '+62 823 93495020' -Columns $columns -Align 'center' -FontSize ([Math]::Max(8, $fontSize - 1)) -BaseFontSize $fontSize
+    Add-WrappedLine -Lines $lines -Text ([string]$store.address) -Columns $columns -Align 'center' -FontSize ([Math]::Max(8, $fontSize - 1)) -BaseFontSize $fontSize
+    Add-WrappedLine -Lines $lines -Text ([string]$store.phone) -Columns $columns -Align 'center' -FontSize ([Math]::Max(8, $fontSize - 1)) -BaseFontSize $fontSize
   } else {
     Add-WrappedLine -Lines $lines -Text $storeName -Columns $columns -Align 'center' -Bold $true
     if ($store.address) { Add-WrappedLine -Lines $lines -Text ([string]$store.address) -Columns $columns -Align 'center' }
