@@ -8,6 +8,7 @@ import { useFeatures } from "@/lib/useFeatures";
 import { useAuth } from "@/lib/auth";
 
 const BLUETOOTH_DEVICE_CACHE_KEY = "portal-kasir-receipt-ble-device-v1";
+const WINDOWS_PRINTER_CACHE_KEY = "portal-kasir-windows-printer-cache-v1";
 
 type WindowsPaperSize = { name: string; widthMm: number; printableWidthMm?: number; heightMm: number; width: number };
 type WindowsPrinter = {
@@ -21,6 +22,46 @@ type WindowsPrinter = {
   receiptPaperSizes?: WindowsPaperSize[];
   recommendedPaper: WindowsPaperSize | null;
 };
+type WindowsPrinterCache = {
+  printers: WindowsPrinter[];
+  printerName: string;
+  paperName: string;
+  lastSuccessfulPrinterName: string;
+  lastSuccessfulAt: number;
+};
+
+function readWindowsPrinterCache(): WindowsPrinterCache | null {
+  try {
+    const raw = localStorage.getItem(WINDOWS_PRINTER_CACHE_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<WindowsPrinterCache>;
+    if (!Array.isArray(value.printers)) return null;
+    return {
+      printers: value.printers.filter((printer): printer is WindowsPrinter => !!printer && typeof printer.name === "string"),
+      printerName: typeof value.printerName === "string" ? value.printerName : "",
+      paperName: typeof value.paperName === "string" ? value.paperName : "",
+      lastSuccessfulPrinterName: typeof value.lastSuccessfulPrinterName === "string" ? value.lastSuccessfulPrinterName : "",
+      lastSuccessfulAt: typeof value.lastSuccessfulAt === "number" ? value.lastSuccessfulAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeWindowsPrinterCache(update: Partial<WindowsPrinterCache>) {
+  try {
+    const current = readWindowsPrinterCache();
+    localStorage.setItem(WINDOWS_PRINTER_CACHE_KEY, JSON.stringify({
+      printers: update.printers ?? current?.printers ?? [],
+      printerName: update.printerName ?? current?.printerName ?? "",
+      paperName: update.paperName ?? current?.paperName ?? "",
+      lastSuccessfulPrinterName: update.lastSuccessfulPrinterName ?? current?.lastSuccessfulPrinterName ?? "",
+      lastSuccessfulAt: update.lastSuccessfulAt ?? current?.lastSuccessfulAt ?? 0,
+    } satisfies WindowsPrinterCache));
+  } catch {
+    // Storage may be disabled; printing should still work for this session.
+  }
+}
 
 function windowsPrinterEndpoint() {
   if (typeof window === "undefined") return "";
@@ -72,6 +113,8 @@ export function ReceiptPdfPreview({
   const [windowsPrinterLoading, setWindowsPrinterLoading] = useState(false);
   const [windowsPrintLoading, setWindowsPrintLoading] = useState(false);
   const [windowsPrinterError, setWindowsPrinterError] = useState("");
+  const [lastSuccessfulWindowsPrinterName, setLastSuccessfulWindowsPrinterName] = useState("");
+  const [lastSuccessfulWindowsPrintAt, setLastSuccessfulWindowsPrintAt] = useState(0);
   const [webBluetoothAvailable, setWebBluetoothAvailable] = useState(false);
   const [webSerialAvailable, setWebSerialAvailable] = useState(false);
   const [bluetoothWidthMm, setBluetoothWidthMm] = useState(48);
@@ -93,6 +136,9 @@ export function ReceiptPdfPreview({
   const selectedWindowsPrinter = windowsPrinters.find((printer) => printer.name === selectedWindowsPrinterName);
   const windowsPaperOptions = getPaperOptions(selectedWindowsPrinter);
   const selectedWindowsPaper = windowsPaperOptions.find((paper) => paper.name === selectedWindowsPaperName);
+  const selectedWindowsPrinterConnected = !!selectedWindowsPrinter
+    && selectedWindowsPrinter.name === lastSuccessfulWindowsPrinterName
+    && lastSuccessfulWindowsPrintAt > 0;
   const detectedPrintableWidthMm = Number(selectedWindowsPaper?.printableWidthMm);
   const estimatedPrintableWidthMm = selectedWindowsPaper
     ? Math.max(32, selectedWindowsPaper.widthMm - (selectedWindowsPaper.widthMm <= 62 ? 10 : 12))
@@ -112,9 +158,12 @@ export function ReceiptPdfPreview({
   const previewPaperWidth = previewLayout.paperWidthMm * previewScale;
   const previewPaperHeight = previewLayout.paperHeightMm * previewScale;
 
-  const loadWindowsPrinters = useCallback(async () => {
-    setWindowsPrinterLoading(true);
-    setWindowsPrinterError("");
+  const loadWindowsPrinters = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
+    const cached = readWindowsPrinterCache();
+    if (!silent) {
+      setWindowsPrinterLoading(true);
+      setWindowsPrinterError("");
+    }
     try {
       const response = await fetch(windowsPrinterEndpoint(), { cache: "no-store", mode: "cors" });
       const result = await response.json().catch(() => null);
@@ -122,23 +171,39 @@ export function ReceiptPdfPreview({
         throw new Error(result?.message || "Daftar printer lokal tidak tersedia.");
       }
       const discovered = result.printers as WindowsPrinter[];
-      const selected = discovered.find((printer) => printer.name === selectedWindowsPrinterNameRef.current)
+      const preferredPrinterName = selectedWindowsPrinterNameRef.current || cached?.printerName || "";
+      const selected = discovered.find((printer) => printer.name === preferredPrinterName)
         || discovered.find((printer) => printer.isDefault)
         || discovered[0];
       const options = getPaperOptions(selected);
-      const paper = options.find((item) => item.name === selected?.defaultPaperName)
+      const preferredPaperName = cached?.printerName === selected?.name ? cached.paperName : "";
+      const paper = options.find((item) => item.name === preferredPaperName)
+        || options.find((item) => item.name === selected?.defaultPaperName)
         || options.find((item) => item.name === selected?.recommendedPaper?.name)
         || options[0];
       selectedWindowsPrinterNameRef.current = selected?.name || "";
       setWindowsPrinters(discovered);
       setSelectedWindowsPrinterName(selectedWindowsPrinterNameRef.current);
-      setSelectedWindowsPaperName((current) => options.some((item) => item.name === current) ? current : paper?.name || "");
-      if (discovered.length === 0) setWindowsPrinterError("Windows belum melaporkan printer yang terpasang.");
-      setPrintMessage("");
+      setSelectedWindowsPaperName(paper?.name || "");
+      writeWindowsPrinterCache({
+        printers: discovered,
+        printerName: selectedWindowsPrinterNameRef.current,
+        paperName: paper?.name || "",
+      });
+      if (discovered.length === 0) {
+        setWindowsPrinterError("Windows belum melaporkan printer yang terpasang.");
+      } else if (!silent) {
+        setWindowsPrinterError("");
+      }
+      if (!silent) setPrintMessage("");
     } catch (reason) {
-      setWindowsPrinterError(reason instanceof Error ? reason.message : "Tidak dapat membaca printer di komputer ini.");
+      // Keep the last known printer and paper visible when a silent background
+      // refresh cannot reach the local bridge.
+      if (!silent || !cached?.printers.length) {
+        setWindowsPrinterError(reason instanceof Error ? reason.message : "Tidak dapat membaca printer di komputer ini.");
+      }
     } finally {
-      setWindowsPrinterLoading(false);
+      if (!silent) setWindowsPrinterLoading(false);
     }
   }, []);
 
@@ -153,6 +218,7 @@ export function ReceiptPdfPreview({
       || options.find((item) => item.name === printer?.recommendedPaper?.name)
       || options[0];
     setSelectedWindowsPaperName(paper?.name || "");
+    writeWindowsPrinterCache({ printerName: name, paperName: paper?.name || "", printers: windowsPrinters });
   }
 
   async function printToWindowsPrinter() {
@@ -187,8 +253,24 @@ export function ReceiptPdfPreview({
       if (!response.ok || result?.status !== "printed") {
         throw new Error(result?.message || "Struk gagal dikirim ke printer.");
       }
-      setPrintMessage(`Struk dikirim ke ${result.printer || selectedWindowsPrinter.name}.`);
+      const successfulPrinterName = result.printer || selectedWindowsPrinter.name;
+      const printedAt = Date.now();
+      setLastSuccessfulWindowsPrinterName(successfulPrinterName);
+      setLastSuccessfulWindowsPrintAt(printedAt);
+      writeWindowsPrinterCache({
+        printers: windowsPrinters,
+        printerName: selectedWindowsPrinter.name,
+        paperName: selectedWindowsPaper.name,
+        lastSuccessfulPrinterName: successfulPrinterName,
+        lastSuccessfulAt: printedAt,
+      });
+      setPrintMessage(`Struk dikirim ke ${successfulPrinterName}.`);
     } catch (reason) {
+      if (lastSuccessfulWindowsPrinterName === selectedWindowsPrinter.name) {
+        setLastSuccessfulWindowsPrinterName("");
+        setLastSuccessfulWindowsPrintAt(0);
+        writeWindowsPrinterCache({ lastSuccessfulPrinterName: "", lastSuccessfulAt: 0 });
+      }
       setWindowsPrinterError(reason instanceof Error ? reason.message : "Layanan printer lokal tidak dapat dihubungi.");
     } finally {
       setWindowsPrintLoading(false);
@@ -236,7 +318,38 @@ export function ReceiptPdfPreview({
   }, []);
 
   useEffect(() => {
-    if (windowsDevice) void loadWindowsPrinters();
+    if (!windowsDevice) return;
+    const cached = readWindowsPrinterCache();
+    const cachedPrinter = cached?.printers.find((printer) => printer.name === cached.printerName)
+      || cached?.printers.find((printer) => printer.isDefault)
+      || cached?.printers[0];
+    const cachedPaperOptions = getPaperOptions(cachedPrinter);
+    const cachedPaper = cachedPaperOptions.find((paper) => cached?.printerName === cachedPrinter?.name && paper.name === cached?.paperName)
+      || cachedPaperOptions.find((paper) => paper.name === cachedPrinter?.defaultPaperName)
+      || cachedPaperOptions.find((paper) => paper.name === cachedPrinter?.recommendedPaper?.name)
+      || cachedPaperOptions[0];
+    if (cached?.printers.length) {
+      selectedWindowsPrinterNameRef.current = cachedPrinter?.name || "";
+      setWindowsPrinters(cached.printers);
+      setSelectedWindowsPrinterName(selectedWindowsPrinterNameRef.current);
+      setSelectedWindowsPaperName(cachedPaper?.name || "");
+      setLastSuccessfulWindowsPrinterName(cached.lastSuccessfulPrinterName);
+      setLastSuccessfulWindowsPrintAt(cached.lastSuccessfulAt);
+      setWindowsPrinterLoading(false);
+    }
+    if (cachedPrinter) {
+      writeWindowsPrinterCache({
+        printers: cached?.printers || [],
+        printerName: cachedPrinter.name,
+        paperName: cachedPaper?.name || "",
+      });
+    }
+    const cachedPaperIsValid = !!cachedPaper;
+    const recentlyPrintedToCachedPrinter = !!cached?.lastSuccessfulPrinterName
+      && cached.lastSuccessfulPrinterName === cachedPrinter?.name
+      && cached.lastSuccessfulAt > 0;
+    const cachedSetupIsReady = !!cachedPrinter && cachedPaperIsValid && recentlyPrintedToCachedPrinter;
+    if (!cachedSetupIsReady) void loadWindowsPrinters({ silent: !!cached?.printers.length });
   }, [windowsDevice, loadWindowsPrinters]);
 
   useEffect(() => {
@@ -535,26 +648,38 @@ export function ReceiptPdfPreview({
               Printer tujuan
               <select value={selectedWindowsPrinterName} onChange={(event) => selectWindowsPrinter(event.target.value)} disabled={windowsPrinterLoading || windowsPrinters.length === 0} className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-50">
                 {windowsPrinters.length === 0 && <option value="">{windowsPrinterLoading ? "Membaca printer..." : "Printer tidak tersedia"}</option>}
-                {windowsPrinters.map((printer) => <option key={printer.name} value={printer.name}>{printer.name}{printer.isDefault ? " (Default)" : ""}{printer.workOffline ? " (Offline)" : ""}</option>)}
+                {windowsPrinters.map((printer) => {
+                  const recentlyPrinted = printer.name === lastSuccessfulWindowsPrinterName
+                    && lastSuccessfulWindowsPrintAt > 0;
+                  return <option key={printer.name} value={printer.name}>{printer.name}{printer.isDefault ? " (Default)" : ""}{recentlyPrinted ? " (Connected)" : ""}</option>;
+                })}
               </select>
             </label>
             <label className="min-w-0 text-xs font-semibold text-slate-600">
               Ukuran kertas
-              <select value={selectedWindowsPaperName} onChange={(event) => { setSelectedWindowsPaperName(event.target.value); setPrintMessage(""); setWindowsPrinterError(""); }} disabled={windowsPaperOptions.length === 0} className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-50">
+              <select value={selectedWindowsPaperName} onChange={(event) => {
+                const paperName = event.target.value;
+                setSelectedWindowsPaperName(paperName);
+                writeWindowsPrinterCache({ printerName: selectedWindowsPrinterName, paperName, printers: windowsPrinters });
+                setPrintMessage("");
+                setWindowsPrinterError("");
+              }} disabled={windowsPaperOptions.length === 0} className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-50">
                 {windowsPaperOptions.length === 0 && <option value="">Driver tidak melaporkan ukuran kertas</option>}
                 {windowsPaperOptions.map((paper) => <option key={`${paper.name}-${paper.width}`} value={paper.name}>{paper.name} · {paper.widthMm} × {paper.heightMm} mm</option>)}
               </select>
             </label>
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs sm:col-span-2">
               <p aria-live="polite" className={windowsPrinterError ? "text-amber-700" : "text-slate-600"}>
-                {windowsPrinterError || printMessage || (selectedWindowsPrinter ? `Siap mencetak ke ${selectedWindowsPrinter.name}.` : "Daftar printer komputer belum tersedia.")}
+                {windowsPrinterError || printMessage || (selectedWindowsPrinterConnected
+                  ? `Printer ${selectedWindowsPrinter.name} terhubung.`
+                  : selectedWindowsPrinter ? `Siap mencetak ke ${selectedWindowsPrinter.name}.` : windowsPrinterLoading ? "Membaca printer..." : "Daftar printer komputer belum tersedia.")}
               </p>
-              <div className="flex items-center gap-2">
+              {((windowsPrinters.length === 0 && !windowsPrinterLoading) || !!windowsPrinterError) && <div className="flex items-center gap-2">
                 <button type="button" onClick={() => void loadWindowsPrinters()} disabled={windowsPrinterLoading} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 px-2 font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">
                   <RefreshCw size={13} className={windowsPrinterLoading ? "animate-spin" : ""} /> Muat ulang
                 </button>
                 <button type="button" onClick={printFromDeviceDialog} className="h-8 rounded-md px-2 font-semibold text-teal-700 hover:bg-teal-50">Dialog browser</button>
-              </div>
+              </div>}
             </div>
           </div>
         ) : (
