@@ -305,6 +305,10 @@ export type ReceiptPreviewLayout = {
   paperWidthMm: number;
   paperHeightMm: number;
   paddingMm: number;
+  paddingLeftMm?: number;
+  paddingRightMm?: number;
+  paddingTopMm?: number;
+  paddingBottomMm?: number;
   cutGapMm: number;
   lines: ReceiptPreviewLine[];
 };
@@ -337,6 +341,38 @@ export function buildAndroidReceiptPrintLayout(layout: ReceiptPreviewLayout): Re
     ...layout,
     paperHeightMm: Math.max(30, layout.paperHeightMm - removedFooterHeightMm + footer.heightMm),
     lines,
+  };
+}
+
+/** Windows uses the physical roll width while keeping text inside the printer's reported printable area. */
+export function buildWindowsReceiptPreviewLayout(
+  receipt: ReceiptData,
+  store: StoreInfo,
+  paperWidthMm: number,
+  printableWidthMm: number,
+  receiptFormat: "DEFAULT" | "FAJAR_CLIENT" = "DEFAULT",
+  unprintableLeftMm = 0,
+  unprintableRightMm = 0,
+  unprintableTopMm = 0,
+  unprintableBottomMm = 0,
+): ReceiptPreviewLayout {
+  const safePaperWidthMm = Math.max(32, paperWidthMm);
+  const safePrintableWidthMm = Math.max(32, Math.min(safePaperWidthMm, printableWidthMm));
+  const base = buildReceiptPreviewLayout(receipt, store, safePrintableWidthMm, receiptFormat, undefined, 0.52);
+  const paddingLeftMm = Math.max(0, unprintableLeftMm) + base.paddingMm;
+  const paddingRightMm = Math.max(0, unprintableRightMm) + base.paddingMm;
+  const paddingTopMm = Math.max(0, unprintableTopMm) + base.paddingMm;
+  const paddingBottomMm = base.cutGapMm + Math.max(0, unprintableBottomMm);
+  const lineHeightMm = base.lines.reduce((height, line) => height + line.heightMm, 0);
+
+  return {
+    ...base,
+    paperWidthMm: safePaperWidthMm,
+    paperHeightMm: Math.max(30, lineHeightMm + paddingTopMm + paddingBottomMm),
+    paddingLeftMm,
+    paddingRightMm,
+    paddingTopMm,
+    paddingBottomMm,
   };
 }
 
@@ -453,18 +489,19 @@ export function buildReceiptPreviewLayout(
   paperWidthMm: number,
   receiptFormat: "DEFAULT" | "FAJAR_CLIENT" = "DEFAULT",
   detectedPaperHeightMm?: number,
+  averageGlyphWidthEm = 0.6,
 ): ReceiptPreviewLayout {
   const isFajar = receiptFormat === "FAJAR_CLIENT";
   const paddingMm = isFajar ? (paperWidthMm <= 62 ? 3 : 4) : 3;
   const baseSize = isFajar ? (paperWidthMm <= 62 ? 8.5 : 10.5) : (paperWidthMm <= 62 ? 8 : 9);
   const printableWidthMm = paperWidthMm - paddingMm * 2;
-  const maxColumns = Math.max(8, Math.floor(printableWidthMm / (baseSize * 0.6 * 25.4 / 72)));
+  const maxColumns = Math.max(8, Math.floor(printableWidthMm / (baseSize * averageGlyphWidthEm * 25.4 / 72)));
   const lines: ReceiptLine[] = [];
   const addWrapped = (text: string | undefined, options: Pick<ReceiptLine, "align" | "bold" | "size"> = {}) => {
     const safe = pdfSafeText(text || "").trim();
     if (!safe) return;
     const size = options.size || baseSize;
-    const columns = Math.max(8, Math.floor(printableWidthMm / (size * 0.6 * 25.4 / 72)));
+    const columns = Math.max(8, Math.floor(printableWidthMm / (size * averageGlyphWidthEm * 25.4 / 72)));
     let current = "";
     for (const word of safe.split(/\s+/)) {
       let remaining = word;

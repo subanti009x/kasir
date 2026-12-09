@@ -2,6 +2,28 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Drawing
 
+$script:ReceiptFontCollection = New-Object System.Drawing.Text.PrivateFontCollection
+$script:ReceiptFontFamily = $null
+$scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
+$fontDirectories = @(
+  (Join-Path $scriptDirectory 'fonts'),
+  (Join-Path $scriptDirectory '..\public\fonts\roboto')
+)
+foreach ($fontDirectory in $fontDirectories) {
+  $regularFontPath = Join-Path $fontDirectory 'Roboto-Regular.ttf'
+  $boldFontPath = Join-Path $fontDirectory 'Roboto-Bold.ttf'
+  if ((Test-Path -LiteralPath $regularFontPath -PathType Leaf) -and (Test-Path -LiteralPath $boldFontPath -PathType Leaf)) {
+    try {
+      $script:ReceiptFontCollection.AddFontFile($regularFontPath)
+      $script:ReceiptFontCollection.AddFontFile($boldFontPath)
+      $script:ReceiptFontFamily = $script:ReceiptFontCollection.Families | Where-Object { $_.Name -eq 'Roboto' } | Select-Object -First 1
+      if ($script:ReceiptFontFamily) { break }
+    } catch {
+      $script:ReceiptFontFamily = $null
+    }
+  }
+}
+
 function Write-Result([hashtable] $Value) {
   [Console]::Out.WriteLine(($Value | ConvertTo-Json -Compress -Depth 10))
   [Console]::Out.Flush()
@@ -23,15 +45,28 @@ function Get-PrinterInfo {
         $widthMm = [Math]::Round($paper.Width * 0.254, 1)
         $heightMm = [Math]::Round($paper.Height * 0.254, 1)
         $printableWidthMm = $widthMm
+        $printableXmm = $null
+        $printableYmm = $null
+        $printableHeightMm = $null
         try {
           $settings.DefaultPageSettings.PaperSize = $paper
-          $reportedWidth = [double]$settings.DefaultPageSettings.PrintableArea.Width * 0.254
+          $printableArea = $settings.DefaultPageSettings.PrintableArea
+          $reportedWidth = [double]$printableArea.Width * 0.254
+          $reportedX = [double]$printableArea.X * 0.254
+          $reportedY = [double]$printableArea.Y * 0.254
+          $reportedHeight = [double]$printableArea.Height * 0.254
           if ($reportedWidth -gt 0 -and $reportedWidth -le $widthMm) { $printableWidthMm = [Math]::Round($reportedWidth, 1) }
+          if ($reportedX -ge 0 -and ($reportedX + $printableWidthMm) -le ($widthMm + 0.1)) { $printableXmm = [Math]::Round($reportedX, 1) }
+          if ($reportedY -ge 0 -and $reportedY -le $heightMm) { $printableYmm = [Math]::Round($reportedY, 1) }
+          if ($reportedHeight -gt 0 -and ($reportedY + $reportedHeight) -le ($heightMm + 0.1)) { $printableHeightMm = [Math]::Round($reportedHeight, 1) }
         } catch {}
         $paperInfo = [pscustomobject]@{
           name = [string]$paper.PaperName
           widthMm = $widthMm
           printableWidthMm = $printableWidthMm
+          printableXmm = $printableXmm
+          printableYmm = $printableYmm
+          printableHeightMm = $printableHeightMm
           heightMm = $heightMm
           width = [int]$paper.Width
         }
@@ -119,11 +154,19 @@ function Add-FajarPairLine {
 }
 
 function Get-ReceiptLineHeightMm($Line, [double]$DefaultFontSize, [bool]$FajarFormat) {
+  if ($Line.heightMm -and [double]$Line.heightMm -gt 0) { return [double]$Line.heightMm }
   $lineSize = if ($Line.fontSize) { [double]$Line.fontSize } else { $DefaultFontSize }
   if ($FajarFormat -and [string]$Line.text -eq 'bit.ly/portal-kasir-rsi') {
     return [Math]::Max(3.6, $lineSize * 0.42)
   }
   return [Math]::Max(4.2, $lineSize * 0.48)
+}
+
+function New-ReceiptFont([single]$Size, [System.Drawing.FontStyle]$Style) {
+  if ($script:ReceiptFontFamily) {
+    return [System.Drawing.Font]::new($script:ReceiptFontFamily, $Size, $Style, [System.Drawing.GraphicsUnit]::Point)
+  }
+  return [System.Drawing.Font]::new('Arial', $Size, $Style, [System.Drawing.GraphicsUnit]::Point)
 }
 
 function Print-Receipt($InputData) {
@@ -144,7 +187,7 @@ function Print-Receipt($InputData) {
   $paperWidthMm = [Math]::Round($paperWidth * 0.254, 1)
   $paperHeightMm = [Math]::Round([int]$paper.Height * 0.254, 1)
   $fontSize = if ($fajarFormat) { if ($paperWidthMm -le 62) { 8.5 } else { 10.5 } } elseif ($paperWidthMm -le 62) { 8.0 } else { 9.0 }
-  $fontFamily = 'Courier New'
+  $fontFamily = if ($script:ReceiptFontFamily) { 'Roboto' } else { 'Arial' }
   $marginMm = 3.0
   $marginPoints = $marginMm * 72 / 25.4
   $printableWidthPoints = [double]$paperWidth * 0.72
@@ -247,6 +290,23 @@ function Print-Receipt($InputData) {
     Add-WrappedLine -Lines $lines -Text 'tidak dapat dikembalikan' -Columns $columns -Align 'center'
   }
 
+  $layout = $InputData.layout
+  if ($layout -and $layout.lines -and @($layout.lines).Count -gt 0) {
+    $lines.Clear()
+    foreach ($printLine in $layout.lines) {
+      $line = @{
+        text = [string]$printLine.text
+        align = if ($printLine.align) { [string]$printLine.align } else { 'left' }
+        bold = [bool]$printLine.bold
+        fontSize = if ($printLine.size) { [double]$printLine.size } else { [double]$fontSize }
+        heightMm = [double]$printLine.heightMm
+        divider = [bool]$printLine.divider
+      }
+      if ($null -ne $printLine.rightText) { $line.rightText = [string]$printLine.rightText }
+      $lines.Add($line)
+    }
+  }
+
   $contentLinesHeightMm = 0.0
   foreach ($line in $lines) {
     $contentLinesHeightMm += (Get-ReceiptLineHeightMm -Line $line -DefaultFontSize $fontSize -FajarFormat $fajarFormat)
@@ -255,10 +315,11 @@ function Print-Receipt($InputData) {
   $topUnprintableMm = [Math]::Max(0, [double]$printerPrintableArea.Y * 0.254)
   $bottomUnprintableMm = [Math]::Max(0, ($paper.Height - ($printerPrintableArea.Y + $printerPrintableArea.Height)) * 0.254)
   # Keep only a small cut gap after the last row; driver roll maxima are not receipt lengths.
-  $pagePaddingMm = if ($fajarFormat) { 3.0 } else { 9.0 }
+  $pagePaddingMm = if ($layout -and $layout.paddingTopMm) { [double]$layout.paddingTopMm } elseif ($fajarFormat) { 3.0 } else { 9.0 }
   $cutGapMm = 3.0
   $minimumPageHeightMm = if ($isThermalRoll) { 30.0 } elseif ($fajarFormat) { 50.0 } else { 45.0 }
   $contentHeightMm = $topUnprintableMm + $pagePaddingMm + $contentLinesHeightMm + $cutGapMm + $bottomUnprintableMm
+  if ($layout -and [double]$layout.paperHeightMm -gt 0) { $contentHeightMm = [double]$layout.paperHeightMm }
   $requestedPaperHeightMm = [double]$InputData.paperHeightMm
   if (-not $isThermalRoll) {
     $fixedPaperHeightMm = if ($requestedPaperHeightMm -ge 50 -and $requestedPaperHeightMm -lt 1000) { $requestedPaperHeightMm } else { $paperHeightMm }
@@ -284,21 +345,40 @@ function Print-Receipt($InputData) {
     $hardMarginYPoints = [double]$pageSettings.HardMarginY * 0.72
     $graphics.PageUnit = [System.Drawing.GraphicsUnit]::Point
     $graphics.TranslateTransform(-$hardMarginXPoints, -$hardMarginYPoints)
-    $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::SingleBitPerPixelGridFit
-    $left = [double]$printableArea.X * 0.72 + $marginPoints
-    $width = [double]$printableArea.Width * 0.72 - ($marginPoints * 2)
-    if ($width -le 0) {
-      $left = $marginPoints
-      $width = ($paperWidth * 0.72) - ($marginPoints * 2)
+    $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+    if ($layout -and $layout.paddingLeftMm -and $layout.paddingRightMm) {
+      $left = ([double]$layout.paddingLeftMm * 72 / 25.4) + $hardMarginXPoints
+      $width = (($paperWidth * 0.254) - [double]$layout.paddingLeftMm - [double]$layout.paddingRightMm) * 72 / 25.4
+      $y = ([double]$layout.paddingTopMm * 72 / 25.4) + $hardMarginYPoints
+    } else {
+      $left = [double]$printableArea.X * 0.72 + $marginPoints
+      $width = [double]$printableArea.Width * 0.72 - ($marginPoints * 2)
+      if ($width -le 0) {
+        $left = $marginPoints
+        $width = ($paperWidth * 0.72) - ($marginPoints * 2)
+      }
+      $y = ([double]$printableArea.Y * 0.72) + ($pagePaddingMm * 72 / 25.4)
     }
-    $y = ([double]$printableArea.Y * 0.72) + ($pagePaddingMm * 72 / 25.4)
     foreach ($line in $lines) {
       $lineSize = if ($line.fontSize) { [single]$line.fontSize } else { [single]$fontSize }
       $lineHeightMm = Get-ReceiptLineHeightMm -Line $line -DefaultFontSize $fontSize -FajarFormat $fajarFormat
       $lineHeight = $lineHeightMm * 72 / 25.4
-      # Thermal output needs dense black glyphs to remain readable on roll paper.
-      $fontStyle = [System.Drawing.FontStyle]::Bold
-      $font = [System.Drawing.Font]::new($fontFamily, $lineSize, $fontStyle, [System.Drawing.GraphicsUnit]::Point)
+      $fontStyle = if ($line.bold) { [System.Drawing.FontStyle]::Bold } else { [System.Drawing.FontStyle]::Regular }
+      $font = New-ReceiptFont -Size $lineSize -Style $fontStyle
+      $measuredTextWidth = $graphics.MeasureString([string]$line.text, $font).Width
+      $measuredRightWidth = if ($null -ne $line.rightText) { $graphics.MeasureString([string]$line.rightText, $font).Width } else { 0 }
+      $measuredRowWidth = if ($null -ne $line.rightText) { $measuredTextWidth + $measuredRightWidth + 4 } else { $measuredTextWidth }
+      if ($measuredRowWidth -gt $width -and $measuredRowWidth -gt 0) {
+        # Drivers can report a usable width that differs slightly from the
+        # actual GDI drawing surface. Fit the row to the measured surface so
+        # its final glyphs do not run past the printable edge.
+        $fittedSize = [Math]::Max(4.5, [Math]::Min($lineSize, $lineSize * ($width / $measuredRowWidth)))
+        if ($fittedSize -lt $lineSize) {
+          $font.Dispose()
+          $lineSize = [single]$fittedSize
+          $font = New-ReceiptFont -Size $lineSize -Style $fontStyle
+        }
+      }
       $format = [System.Drawing.StringFormat]::new()
       $format.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
       $format.Trimming = [System.Drawing.StringTrimming]::None
@@ -309,27 +389,25 @@ function Print-Receipt($InputData) {
       }
       $rectHeight = if ($fajarFormat) { $lineHeight } else { $lineHeight + 1 }
       $rect = [System.Drawing.RectangleF]::new($left, $y, $width, $rectHeight)
-      if ($null -ne $line.rightText) {
+      if ($line.divider) {
+        $pen = [System.Drawing.Pen]::new([System.Drawing.Color]::Black, 0.45)
+        $pen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash
+        $dividerY = [single]($y + ($lineHeight / 2))
+        $graphics.DrawLine($pen, [single]$left, $dividerY, [single]($left + $width), $dividerY)
+        $pen.Dispose()
+      } elseif ($null -ne $line.rightText) {
         $rightSize = $graphics.MeasureString([string]$line.rightText, $font).Width
         $leftRect = [System.Drawing.RectangleF]::new($left, $y, [Math]::Max(1, $width - $rightSize - 4), $rectHeight)
         $rightRect = [System.Drawing.RectangleF]::new(($left + $width - $rightSize - 2), $y, ($rightSize + 2), $rectHeight)
-        $leftOverprintRect = [System.Drawing.RectangleF]::new(($left + 0.3), $y, [Math]::Max(1, $width - $rightSize - 4), $rectHeight)
-        $rightOverprintRect = [System.Drawing.RectangleF]::new(($left + $width - $rightSize - 1.7), $y, ($rightSize + 2), $rectHeight)
         $rightFormat = [System.Drawing.StringFormat]::new()
         $rightFormat.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
         $rightFormat.Trimming = [System.Drawing.StringTrimming]::None
         $rightFormat.Alignment = [System.Drawing.StringAlignment]::Far
         $graphics.DrawString([string]$line.text, $font, [System.Drawing.Brushes]::Black, $leftRect, $format)
         $graphics.DrawString([string]$line.rightText, $font, [System.Drawing.Brushes]::Black, $rightRect, $rightFormat)
-        # A sub-point black overprint fills occasional one-dot gaps in thermal
-        # output while preserving the selected printer's native resolution.
-        $graphics.DrawString([string]$line.text, $font, [System.Drawing.Brushes]::Black, $leftOverprintRect, $format)
-        $graphics.DrawString([string]$line.rightText, $font, [System.Drawing.Brushes]::Black, $rightOverprintRect, $rightFormat)
         $rightFormat.Dispose()
       } else {
         $graphics.DrawString([string]$line.text, $font, [System.Drawing.Brushes]::Black, $rect, $format)
-        $overprintRect = [System.Drawing.RectangleF]::new(($left + 0.3), $y, $width, $rectHeight)
-        $graphics.DrawString([string]$line.text, $font, [System.Drawing.Brushes]::Black, $overprintRect, $format)
       }
       $y += $lineHeight
       $format.Dispose()

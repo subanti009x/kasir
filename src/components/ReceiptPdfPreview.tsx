@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bluetooth, CheckCircle2, Download, Loader2, Printer, RefreshCw, X } from "lucide-react";
-import { buildAndroidReceiptPrintLayout, buildReceiptPreviewLayout, buildReceiptPrintHTML, buildWebsiteReceiptPrintLayout, createReceiptPdf, readReceiptPrintSettings, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
+import { buildAndroidReceiptPrintLayout, buildReceiptPreviewLayout, buildReceiptPrintHTML, buildWebsiteReceiptPrintLayout, buildWindowsReceiptPreviewLayout, createReceiptPdf, readReceiptPrintSettings, type ReceiptData, type StoreInfo } from "@/lib/printReceipt";
 import { connectClassicBluetoothPrinter, connectReceiptBluetoothPrinter, connectSelectedReceiptPrinter, disconnectReceiptPrinter, getPreviouslyAuthorizedClassicPrinters, getPreviouslyAuthorizedReceiptPrinters, isWebBluetoothAvailable, isWebSerialBluetoothAvailable, selectClassicBluetoothPrinter, selectReceiptBluetoothPrinter, sendReceiptToBluetoothPrinter, type ConnectedReceiptPrinter, type SelectedReceiptPrinter } from "@/lib/webBluetoothReceiptPrinter";
 import { connectAndroidBridgePrinter, disconnectAndroidBridgePrinter, printReceiptThroughAndroidBridge, readAndroidPrinterBridge, type AndroidBridgePrinter, type AndroidBridgeState } from "@/lib/androidPrinterBridge";
 import { useFeatures } from "@/lib/useFeatures";
@@ -11,7 +11,7 @@ import { useAuth } from "@/lib/auth";
 const BLUETOOTH_DEVICE_CACHE_KEY = "portal-kasir-receipt-ble-device-v1";
 const WINDOWS_PRINTER_CACHE_KEY = "portal-kasir-windows-printer-cache-v1";
 
-type WindowsPaperSize = { name: string; widthMm: number; printableWidthMm?: number; heightMm: number; width: number };
+type WindowsPaperSize = { name: string; widthMm: number; printableWidthMm?: number; printableXmm?: number | null; printableYmm?: number | null; printableHeightMm?: number | null; heightMm: number; width: number };
 type WindowsPrinter = {
   name: string;
   driver: string;
@@ -158,10 +158,37 @@ export function ReceiptPdfPreview({
       ? printerReceiptWidthMm || selectedWindowsPaper.widthMm
       : (receiptFormat === "FAJAR_CLIENT" ? 48 : readReceiptPrintSettings().paperWidthMm);
   const previewLayout = buildReceiptPreviewLayout(receipt, store, effectiveWidth, receiptFormat);
+  const printableLeftMm = selectedWindowsPaper
+    ? typeof selectedWindowsPaper.printableXmm === "number" && Number.isFinite(selectedWindowsPaper.printableXmm)
+      ? Math.max(0, Number(selectedWindowsPaper.printableXmm))
+      : Math.max(0, (selectedWindowsPaper.widthMm - (printerReceiptWidthMm || selectedWindowsPaper.widthMm)) / 2)
+    : 0;
+  const printableRightMm = selectedWindowsPaper
+    ? Math.max(0, selectedWindowsPaper.widthMm - printableLeftMm - (printerReceiptWidthMm || selectedWindowsPaper.widthMm))
+    : 0;
+  const printableTopMm = typeof selectedWindowsPaper?.printableYmm === "number" && Number.isFinite(selectedWindowsPaper.printableYmm)
+    ? Math.max(0, selectedWindowsPaper.printableYmm)
+    : 0;
+  const printableBottomMm = selectedWindowsPaper && typeof selectedWindowsPaper.printableHeightMm === "number" && Number.isFinite(selectedWindowsPaper.printableHeightMm)
+    ? Math.max(0, selectedWindowsPaper.heightMm - printableTopMm - selectedWindowsPaper.printableHeightMm)
+    : 0;
+  const windowsPrintLayout = windowsDevice && selectedWindowsPaper
+    ? buildWindowsReceiptPreviewLayout(
+      receipt,
+      store,
+      selectedWindowsPaper.widthMm,
+      printerReceiptWidthMm || selectedWindowsPaper.widthMm,
+      receiptFormat,
+      printableLeftMm,
+      printableRightMm,
+      printableTopMm,
+      printableBottomMm,
+    )
+    : previewLayout;
   const websitePrintLayout = buildWebsiteReceiptPrintLayout(previewLayout);
   const androidPrintLayout = buildAndroidReceiptPrintLayout(websitePrintLayout);
-  const visiblePreviewLayout = androidDevice ? androidPrintLayout : previewLayout;
-  const previewFontFamily = androidDevice ? "Roboto, Arial, sans-serif" : "'Courier New', Courier, monospace";
+  const visiblePreviewLayout = androidDevice ? androidPrintLayout : windowsDevice ? windowsPrintLayout : previewLayout;
+  const previewFontFamily = windowsDevice ? "ReceiptRoboto, Roboto, Arial, sans-serif" : androidDevice ? "Roboto, Arial, sans-serif" : "'Courier New', Courier, monospace";
   // Size the paper from its width, then let tall receipts scroll. Fitting the
   // entire roll into the viewport made 58 mm receipts look unnaturally tiny.
   const previewScale = Math.max(2, Math.min(8, (previewViewport.width - 64) / visiblePreviewLayout.paperWidthMm));
@@ -256,7 +283,8 @@ export function ReceiptPdfPreview({
           tenantId: user?.tenantId,
           printerName: selectedWindowsPrinter.name,
           paperSizeName: selectedWindowsPaper.name,
-          paperHeightMm: previewLayout.paperHeightMm,
+          paperHeightMm: windowsPrintLayout.paperHeightMm,
+          layout: windowsPrintLayout,
         }),
       });
       const result = await response.json().catch(() => null);
@@ -861,9 +889,10 @@ export function ReceiptPdfPreview({
                 style={{
                   width: `${previewPaperWidth}px`,
                   height: `${previewPaperHeight}px`,
-                  padding: `${visiblePreviewLayout.paddingMm * previewScale}px`,
+                  padding: `${(windowsDevice ? visiblePreviewLayout.paddingTopMm ?? visiblePreviewLayout.paddingMm : visiblePreviewLayout.paddingMm) * previewScale}px ${(windowsDevice ? visiblePreviewLayout.paddingRightMm ?? visiblePreviewLayout.paddingMm : visiblePreviewLayout.paddingMm) * previewScale}px ${(windowsDevice ? visiblePreviewLayout.paddingBottomMm ?? visiblePreviewLayout.paddingMm : visiblePreviewLayout.paddingMm) * previewScale}px ${(windowsDevice ? visiblePreviewLayout.paddingLeftMm ?? visiblePreviewLayout.paddingMm : visiblePreviewLayout.paddingMm) * previewScale}px`,
                   fontFamily: previewFontFamily,
-                  WebkitFontSmoothing: androidDevice ? "antialiased" : undefined,
+                  WebkitFontSmoothing: androidDevice || windowsDevice ? "antialiased" : undefined,
+                  textRendering: windowsDevice ? "geometricPrecision" : undefined,
                 }}
               >
                 {visiblePreviewLayout.lines.map((line, index) => {
@@ -876,7 +905,7 @@ export function ReceiptPdfPreview({
                         height: `${line.heightMm * previewScale}px`,
                         fontSize: `${fontSizePx}px`,
                         lineHeight: 1,
-                        fontWeight: androidDevice ? (line.bold ? 600 : 400) : 700,
+                        fontWeight: windowsDevice ? (line.bold ? 700 : 400) : androidDevice ? (line.bold ? 600 : 400) : 700,
                       }}
                     >
                       {line.divider ? (
