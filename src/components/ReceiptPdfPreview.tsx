@@ -9,7 +9,7 @@ import { useAuth } from "@/lib/auth";
 
 const BLUETOOTH_DEVICE_CACHE_KEY = "portal-kasir-receipt-ble-device-v1";
 
-type WindowsPaperSize = { name: string; widthMm: number; heightMm: number; width: number };
+type WindowsPaperSize = { name: string; widthMm: number; printableWidthMm?: number; heightMm: number; width: number };
 type WindowsPrinter = {
   name: string;
   driver: string;
@@ -93,10 +93,17 @@ export function ReceiptPdfPreview({
   const selectedWindowsPrinter = windowsPrinters.find((printer) => printer.name === selectedWindowsPrinterName);
   const windowsPaperOptions = getPaperOptions(selectedWindowsPrinter);
   const selectedWindowsPaper = windowsPaperOptions.find((paper) => paper.name === selectedWindowsPaperName);
+  const detectedPrintableWidthMm = Number(selectedWindowsPaper?.printableWidthMm);
+  const estimatedPrintableWidthMm = selectedWindowsPaper
+    ? Math.max(32, selectedWindowsPaper.widthMm - (selectedWindowsPaper.widthMm <= 62 ? 10 : 12))
+    : undefined;
+  const printerReceiptWidthMm = Number.isFinite(detectedPrintableWidthMm) && detectedPrintableWidthMm > 0
+    ? detectedPrintableWidthMm
+    : estimatedPrintableWidthMm;
   const effectiveWidth = mobileDevice && (webBluetoothAvailable || webSerialAvailable)
     ? bluetoothWidthMm
     : windowsDevice && selectedWindowsPaper
-      ? selectedWindowsPaper.widthMm
+      ? printerReceiptWidthMm || selectedWindowsPaper.widthMm
       : (receiptFormat === "FAJAR_CLIENT" ? 48 : readReceiptPrintSettings().paperWidthMm);
   const previewLayout = buildReceiptPreviewLayout(receipt, store, effectiveWidth, receiptFormat);
   // Size the paper from its width, then let tall receipts scroll. Fitting the

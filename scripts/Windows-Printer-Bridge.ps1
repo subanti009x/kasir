@@ -22,9 +22,16 @@ function Get-PrinterInfo {
       foreach ($paper in $settings.PaperSizes) {
         $widthMm = [Math]::Round($paper.Width * 0.254, 1)
         $heightMm = [Math]::Round($paper.Height * 0.254, 1)
+        $printableWidthMm = $widthMm
+        try {
+          $settings.DefaultPageSettings.PaperSize = $paper
+          $reportedWidth = [double]$settings.DefaultPageSettings.PrintableArea.Width * 0.254
+          if ($reportedWidth -gt 0 -and $reportedWidth -le $widthMm) { $printableWidthMm = [Math]::Round($reportedWidth, 1) }
+        } catch {}
         $paperInfo = [pscustomobject]@{
           name = [string]$paper.PaperName
           widthMm = $widthMm
+          printableWidthMm = $printableWidthMm
           heightMm = $heightMm
           width = [int]$paper.Width
         }
@@ -69,7 +76,7 @@ function Add-WrappedLine {
   param([System.Collections.Generic.List[object]]$Lines, [string]$Text, [int]$Columns, [string]$Align = 'left', [bool]$Bold = $false, [double]$FontSize = 0, [double]$BaseFontSize = 0)
   if ([string]::IsNullOrWhiteSpace($Text)) { return }
   $lineColumns = $Columns
-  if ($FontSize -gt 0 -and $BaseFontSize -gt 0) { $lineColumns = [Math]::Max(16, [int][Math]::Floor($Columns * $BaseFontSize / $FontSize)) }
+  if ($FontSize -gt 0 -and $BaseFontSize -gt 0) { $lineColumns = [Math]::Max(8, [int][Math]::Floor($Columns * $BaseFontSize / $FontSize)) }
   $remaining = $Text.Trim()
   while ($remaining.Length -gt $lineColumns) {
     $cut = $remaining.LastIndexOf(' ', [Math]::Min($lineColumns, $remaining.Length - 1))
@@ -111,6 +118,14 @@ function Add-FajarPairLine {
   }
 }
 
+function Get-ReceiptLineHeightMm($Line, [double]$DefaultFontSize, [bool]$FajarFormat) {
+  $lineSize = if ($Line.fontSize) { [double]$Line.fontSize } else { $DefaultFontSize }
+  if ($FajarFormat -and [string]$Line.text -eq 'bit.ly/portal-kasir-rsi') {
+    return [Math]::Max(3.6, $lineSize * 0.42)
+  }
+  return [Math]::Max(4.2, $lineSize * 0.48)
+}
+
 function Print-Receipt($InputData) {
   $printerName = [string]$InputData.printerName
   $paperName = [string]$InputData.paperSizeName
@@ -122,15 +137,22 @@ function Print-Receipt($InputData) {
   $paper = $settings.PaperSizes | Where-Object { $_.PaperName -eq $paperName } | Select-Object -First 1
   if (-not $paper) { throw "Ukuran struk '$paperName' tidak lagi dilaporkan oleh driver printer. Muat ulang daftar printer." }
 
+  $settings.DefaultPageSettings.PaperSize = $paper
+  $printerPrintableArea = $settings.DefaultPageSettings.PrintableArea
   $fajarFormat = [string]$InputData.receiptFormat -eq 'FAJAR_CLIENT'
   $paperWidth = [int]$paper.Width
   $paperWidthMm = [Math]::Round($paperWidth * 0.254, 1)
+  $paperHeightMm = [Math]::Round([int]$paper.Height * 0.254, 1)
   $fontSize = if ($fajarFormat) { if ($paperWidthMm -le 62) { 8.5 } else { 10.5 } } elseif ($paperWidthMm -le 62) { 8.0 } else { 9.0 }
   $fontFamily = 'Courier New'
   $marginMm = 3.0
   $marginPoints = $marginMm * 72 / 25.4
-  $printablePoints = ($paperWidth * 0.72) - ($marginPoints * 2)
-  $columns = [Math]::Max(18, [int][Math]::Floor($printablePoints / ($fontSize * 0.60)))
+  $printableWidthPoints = [double]$paperWidth * 0.72
+  if ([double]$printerPrintableArea.Width -gt 0) {
+    $printableWidthPoints = [Math]::Min($printableWidthPoints, [double]$printerPrintableArea.Width * 0.72)
+  }
+  $printablePoints = $printableWidthPoints - ($marginPoints * 2)
+  $columns = [Math]::Max(8, [int][Math]::Floor($printablePoints / ($fontSize * 0.60)))
   $lines = New-Object 'System.Collections.Generic.List[object]'
   $culture = [Globalization.CultureInfo]::GetCultureInfo('id-ID')
   $receiptInstant = $null
@@ -227,16 +249,22 @@ function Print-Receipt($InputData) {
 
   $contentLinesHeightMm = 0.0
   foreach ($line in $lines) {
-    $lineSize = if ($line.fontSize) { [double]$line.fontSize } else { [double]$fontSize }
-    $contentLinesHeightMm += [Math]::Max(4.2, $lineSize * 0.48)
+    $contentLinesHeightMm += (Get-ReceiptLineHeightMm -Line $line -DefaultFontSize $fontSize -FajarFormat $fajarFormat)
   }
-  # Print begins 3 mm from the top; 4 mm total leaves only about 1 mm below the URL.
-  $pagePaddingMm = if ($fajarFormat) { 4.0 } else { 9.0 }
-  $minimumPageHeightMm = if ($fajarFormat) { 50.0 } else { 45.0 }
-  $contentHeightMm = [Math]::Max($minimumPageHeightMm, $pagePaddingMm + $contentLinesHeightMm)
+  $isThermalRoll = ($paperWidthMm -le 100 -and $paperHeightMm -ge 100) -or ($paperName -match '(?i)receipt|roll|thermal|struk')
+  $topUnprintableMm = [Math]::Max(0, [double]$printerPrintableArea.Y * 0.254)
+  $bottomUnprintableMm = [Math]::Max(0, ($paper.Height - ($printerPrintableArea.Y + $printerPrintableArea.Height)) * 0.254)
+  # Keep only a small cut gap after the last row; driver roll maxima are not receipt lengths.
+  $pagePaddingMm = if ($fajarFormat) { 3.0 } else { 9.0 }
+  $cutGapMm = 3.0
+  $minimumPageHeightMm = if ($isThermalRoll) { 30.0 } elseif ($fajarFormat) { 50.0 } else { 45.0 }
+  $contentHeightMm = $topUnprintableMm + $pagePaddingMm + $contentLinesHeightMm + $cutGapMm + $bottomUnprintableMm
   $requestedPaperHeightMm = [double]$InputData.paperHeightMm
-  if ($requestedPaperHeightMm -ge 50 -and $requestedPaperHeightMm -lt 1000) {
-    $contentHeightMm = [Math]::Max($contentHeightMm, $requestedPaperHeightMm)
+  if (-not $isThermalRoll) {
+    $fixedPaperHeightMm = if ($requestedPaperHeightMm -ge 50 -and $requestedPaperHeightMm -lt 1000) { $requestedPaperHeightMm } else { $paperHeightMm }
+    if ($fixedPaperHeightMm -ge 50 -and $fixedPaperHeightMm -lt 1000) {
+      $contentHeightMm = [Math]::Max($contentHeightMm, $fixedPaperHeightMm)
+    }
   }
   $height = [Math]::Max([int][Math]::Ceiling($minimumPageHeightMm / 0.254), [int][Math]::Ceiling($contentHeightMm / 0.254))
   $customPaper = [System.Drawing.Printing.PaperSize]::new($paperName, $paperWidth, $height)
@@ -250,30 +278,44 @@ function Print-Receipt($InputData) {
   $document.add_PrintPage({
     param($sender, $eventArgs)
     $graphics = $eventArgs.Graphics
+    $pageSettings = $eventArgs.PageSettings
+    $printableArea = $pageSettings.PrintableArea
+    $hardMarginXPoints = [double]$pageSettings.HardMarginX * 0.72
+    $hardMarginYPoints = [double]$pageSettings.HardMarginY * 0.72
     $graphics.PageUnit = [System.Drawing.GraphicsUnit]::Point
+    $graphics.TranslateTransform(-$hardMarginXPoints, -$hardMarginYPoints)
     $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::SingleBitPerPixelGridFit
-    $pageWidthPoints = $paperWidth * 0.72
-    $left = $marginMm * 72 / 25.4
-    $width = $pageWidthPoints - ($left * 2)
-    $y = 3.0 * 72 / 25.4
+    $left = [double]$printableArea.X * 0.72 + $marginPoints
+    $width = [double]$printableArea.Width * 0.72 - ($marginPoints * 2)
+    if ($width -le 0) {
+      $left = $marginPoints
+      $width = ($paperWidth * 0.72) - ($marginPoints * 2)
+    }
+    $y = ([double]$printableArea.Y * 0.72) + ($pagePaddingMm * 72 / 25.4)
     foreach ($line in $lines) {
       $lineSize = if ($line.fontSize) { [single]$line.fontSize } else { [single]$fontSize }
-      $lineHeight = [Math]::Max(4.2, $lineSize * 0.48) * 72 / 25.4
+      $lineHeightMm = Get-ReceiptLineHeightMm -Line $line -DefaultFontSize $fontSize -FajarFormat $fajarFormat
+      $lineHeight = $lineHeightMm * 72 / 25.4
       # Thermal output needs dense black glyphs to remain readable on roll paper.
       $fontStyle = [System.Drawing.FontStyle]::Bold
       $font = [System.Drawing.Font]::new($fontFamily, $lineSize, $fontStyle, [System.Drawing.GraphicsUnit]::Point)
       $format = [System.Drawing.StringFormat]::new()
+      $format.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
+      $format.Trimming = [System.Drawing.StringTrimming]::None
       switch ($line.align) {
         'center' { $format.Alignment = [System.Drawing.StringAlignment]::Center }
         'right' { $format.Alignment = [System.Drawing.StringAlignment]::Far }
         default { $format.Alignment = [System.Drawing.StringAlignment]::Near }
       }
-      $rect = [System.Drawing.RectangleF]::new($left, $y, $width, ($lineHeight + 1))
+      $rectHeight = if ($fajarFormat) { $lineHeight } else { $lineHeight + 1 }
+      $rect = [System.Drawing.RectangleF]::new($left, $y, $width, $rectHeight)
       if ($null -ne $line.rightText) {
         $rightSize = $graphics.MeasureString([string]$line.rightText, $font).Width
-        $leftRect = [System.Drawing.RectangleF]::new($left, $y, [Math]::Max(1, $width - $rightSize - 4), ($lineHeight + 1))
-        $rightRect = [System.Drawing.RectangleF]::new(($left + $width - $rightSize - 2), $y, ($rightSize + 2), ($lineHeight + 1))
+        $leftRect = [System.Drawing.RectangleF]::new($left, $y, [Math]::Max(1, $width - $rightSize - 4), $rectHeight)
+        $rightRect = [System.Drawing.RectangleF]::new(($left + $width - $rightSize - 2), $y, ($rightSize + 2), $rectHeight)
         $rightFormat = [System.Drawing.StringFormat]::new()
+        $rightFormat.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
+        $rightFormat.Trimming = [System.Drawing.StringTrimming]::None
         $rightFormat.Alignment = [System.Drawing.StringAlignment]::Far
         $graphics.DrawString([string]$line.text, $font, [System.Drawing.Brushes]::Black, $leftRect, $format)
         $graphics.DrawString([string]$line.rightText, $font, [System.Drawing.Brushes]::Black, $rightRect, $rightFormat)

@@ -305,6 +305,7 @@ export type ReceiptPreviewLayout = {
   paperWidthMm: number;
   paperHeightMm: number;
   paddingMm: number;
+  cutGapMm: number;
   lines: ReceiptPreviewLine[];
 };
 
@@ -424,13 +425,13 @@ export function buildReceiptPreviewLayout(
   const paddingMm = isFajar ? (paperWidthMm <= 62 ? 3 : 4) : 3;
   const baseSize = isFajar ? (paperWidthMm <= 62 ? 8.5 : 10.5) : (paperWidthMm <= 62 ? 8 : 9);
   const printableWidthMm = paperWidthMm - paddingMm * 2;
-  const maxColumns = Math.max(isFajar ? 18 : 20, Math.floor(printableWidthMm / (baseSize * 0.6 * 25.4 / 72)));
+  const maxColumns = Math.max(8, Math.floor(printableWidthMm / (baseSize * 0.6 * 25.4 / 72)));
   const lines: ReceiptLine[] = [];
   const addWrapped = (text: string | undefined, options: Pick<ReceiptLine, "align" | "bold" | "size"> = {}) => {
     const safe = pdfSafeText(text || "").trim();
     if (!safe) return;
     const size = options.size || baseSize;
-    const columns = Math.max(16, Math.floor(printableWidthMm / (size * 0.6 * 25.4 / 72)));
+    const columns = Math.max(8, Math.floor(printableWidthMm / (size * 0.6 * 25.4 / 72)));
     let current = "";
     for (const word of safe.split(/\s+/)) {
       let remaining = word;
@@ -582,23 +583,21 @@ export function buildReceiptPreviewLayout(
   const footerSize = Math.min(baseSize, paperWidthMm <= 62 ? 7.5 : 9.5);
   addWrapped("Link:", { align: "center", size: footerSize });
   addWrapped("bit.ly/portal-kasir-rsi", { align: "center", size: footerSize });
-    lineHeight = (line) => Math.max(4.2, (line.size || baseSize) * 0.48);
+    lineHeight = (line) => line.text === "bit.ly/portal-kasir-rsi"
+      ? Math.max(3.6, (line.size || baseSize) * 0.42)
+      : Math.max(4.2, (line.size || baseSize) * 0.48);
   }
   const lineContentHeightMm = lines.reduce((height, line) => height + lineHeight(line), 0);
-  // Leave a safe tail after the Fajar URL. Narrow Bluetooth thermal printers
-  // often stop marking the last few millimeters near the end of a roll.
-  const contentHeightMm = Math.max(
-    isFajar ? 50 : 45,
-    lineContentHeightMm + (isFajar ? paddingMm + 10 : paddingMm * 2 + 3),
-  );
-  const requestedHeightMm = Number(detectedPaperHeightMm);
-  const paperHeightMm = Number.isFinite(requestedHeightMm) && requestedHeightMm >= 50 && requestedHeightMm < 1000
-    ? Math.max(contentHeightMm, requestedHeightMm)
-    : contentHeightMm;
+  const cutGapMm = 3;
+  // Size the receipt to its content. The selected roll's driver maximum must
+  // not add hundreds of millimeters of blank paper to preview or PDF output.
+  const topInsetMm = paddingMm + (isFajar ? 0 : baseSize * 25.4 / 72);
+  const paperHeightMm = Math.max(30, lineContentHeightMm + topInsetMm + cutGapMm);
   return {
     paperWidthMm,
     paperHeightMm,
     paddingMm,
+    cutGapMm,
     lines: lines.map((line) => ({ ...line, heightMm: lineHeight(line) })),
   };
 }
