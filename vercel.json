@@ -9,7 +9,9 @@
       "root": "backend",
       "runtime": "container",
       "entrypoint": "Dockerfile",
-      "maxDuration": 60,
+      "functions": {
+        "Dockerfile": { "maxDuration": 60 }
+      },
       "rewrites": [
         {
           "source": "/_/backend/:path*",
