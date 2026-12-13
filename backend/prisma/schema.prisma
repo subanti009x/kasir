@@ -272,6 +272,7 @@ model PaymentMethod {
 model Transaction {
   id            String   @id @default(uuid())
   receiptId     String   @unique
+  idempotencyKey String?  @unique
   subtotal      Float
   discount      Float    @default(0.0)
   discountType  String?  // PERCENTAGE, FIXED

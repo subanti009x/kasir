@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
+import { Injectable, BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CheckoutDto } from './dto/transaction.dto.js';
 import { NotificationGateway } from '../notification/notification.gateway.js';
@@ -7,6 +7,8 @@ import { WhatsappService } from '../whatsapp/whatsapp.service.js';
 
 @Injectable()
 export class TransactionService {
+  private readonly logger = new Logger(TransactionService.name);
+
   constructor(
     private prisma: PrismaService,
     private notifications: NotificationGateway,
@@ -15,207 +17,236 @@ export class TransactionService {
   ) {}
 
   async checkout(userId: string, tenantId: string, dto: CheckoutDto) {
-    const transaction = await this.prisma.$transaction(async (tx) => {
-      // 1. Validate all products and calculate totals
-      let subtotal = 0;
-      const validatedItems: { productId: string; quantity: number; unitName: string; conversionFactor: number; unitPrice: number; subtotal: number; product: { id: string; name: string; stock: number; minStock: number } }[] = [];
-      const reservedStock = new Map<string, number>();
+    const include = {
+      items: { include: { product: { select: { id: true, name: true, sku: true } } } },
+      payments: true,
+      cashier: { select: { id: true, name: true } },
+      customer: { select: { id: true, name: true } },
+    };
 
-      const enabledFeatures = await tx.tenantFeature.findMany({
-        where: {
-          tenantId,
-          enabled: true,
-          feature: {
-            isActive: true,
-            code: { in: ['WHOLESALE_PRICING', 'MULTI_UNIT'] },
-          },
-        },
-        select: { feature: { select: { code: true } } },
+    if (dto.idempotencyKey) {
+      const existing = await this.prisma.transaction.findUnique({
+        where: { idempotencyKey: dto.idempotencyKey },
+        include,
       });
-      const featureCodes = new Set(enabledFeatures.map((assignment) => assignment.feature.code));
-      let wholesaleCustomerActive = false;
+      if (existing) return existing;
+    }
 
-      if (dto.customerId) {
-        const customer = await tx.customer.findFirst({
-          where: { id: dto.customerId, tenantId },
-          select: { isWholesale: true },
+    let transaction: any;
+    try {
+      transaction = await this.prisma.$transaction(async (tx) => {
+        let subtotal = 0;
+        const validatedItems: { productId: string; quantity: number; unitName: string; conversionFactor: number; unitPrice: number; subtotal: number }[] = [];
+        const reservedStock = new Map<string, number>();
+
+        const enabledFeatures = await tx.tenantFeature.findMany({
+          where: {
+            tenantId,
+            enabled: true,
+            feature: {
+              isActive: true,
+              code: { in: ['WHOLESALE_PRICING', 'MULTI_UNIT'] },
+            },
+          },
+          select: { feature: { select: { code: true } } },
         });
-        if (!customer) {
-          throw new BadRequestException('Customer not found in this tenant');
-        }
-        wholesaleCustomerActive = featureCodes.has('WHOLESALE_PRICING') && customer.isWholesale;
-      }
+        const featureCodes = new Set(enabledFeatures.map((assignment) => assignment.feature.code));
+        let wholesaleCustomerActive = false;
 
-      for (const item of dto.items) {
-        const product = await tx.product.findFirst({
-          where: { id: item.productId, tenantId, status: 'ACTIVE' },
+        if (dto.customerId) {
+          const customer = await tx.customer.findFirst({
+            where: { id: dto.customerId, tenantId },
+            select: { isWholesale: true },
+          });
+          if (!customer) {
+            throw new BadRequestException('Customer not found in this tenant');
+          }
+          wholesaleCustomerActive = featureCodes.has('WHOLESALE_PRICING') && customer.isWholesale;
+        }
+
+        // Fetch products in one query instead of one round-trip per cart line.
+        const products = await tx.product.findMany({
+          where: {
+            id: { in: [...new Set(dto.items.map((item) => item.productId))] },
+            tenantId,
+            status: 'ACTIVE',
+          },
           include: { units: true },
         });
+        const productsById = new Map(products.map((product) => [product.id, product]));
 
-        if (!product) {
-          throw new BadRequestException(`Product ${item.productId} not found or inactive`);
-        }
-        let unitName = product.baseUnit;
-        let conversionFactor = 1;
-        let generalPrice = product.sellingPrice;
-        let wholesalePrice = product.wholesalePrice;
-        if (item.unitId) {
-          if (!featureCodes.has('MULTI_UNIT')) {
-            throw new BadRequestException('Multi-satuan belum diaktifkan untuk toko ini');
+        for (const item of dto.items) {
+          const product = productsById.get(item.productId);
+          if (!product) {
+            throw new BadRequestException(`Product ${item.productId} not found or inactive`);
           }
-          const unit = product.units.find((candidate) => candidate.id === item.unitId);
-          if (!unit) throw new BadRequestException(`Unit ${item.unitId} is not valid for ${product.name}`);
-          unitName = unit.name;
-          conversionFactor = unit.conversionFactor;
-          generalPrice = unit.sellingPrice;
-          wholesalePrice = unit.wholesalePrice;
+          let unitName = product.baseUnit;
+          let conversionFactor = 1;
+          let generalPrice = product.sellingPrice;
+          let wholesalePrice = product.wholesalePrice;
+          if (item.unitId) {
+            if (!featureCodes.has('MULTI_UNIT')) {
+              throw new BadRequestException('Multi-satuan belum diaktifkan untuk toko ini');
+            }
+            const unit = product.units.find((candidate) => candidate.id === item.unitId);
+            if (!unit) throw new BadRequestException(`Unit ${item.unitId} is not valid for ${product.name}`);
+            unitName = unit.name;
+            conversionFactor = unit.conversionFactor;
+            generalPrice = unit.sellingPrice;
+            wholesalePrice = unit.wholesalePrice;
+          }
+
+          const stockRequired = item.quantity * conversionFactor;
+          const alreadyReserved = reservedStock.get(product.id) || 0;
+          if (product.stock - alreadyReserved < stockRequired) {
+            throw new BadRequestException(`Insufficient stock for ${product.name}. Available: ${product.stock}`);
+          }
+          reservedStock.set(product.id, alreadyReserved + stockRequired);
+
+          const unitPrice = wholesaleCustomerActive && wholesalePrice != null ? wholesalePrice : generalPrice;
+          const itemSubtotal = unitPrice * item.quantity;
+          subtotal += itemSubtotal;
+          validatedItems.push({
+            productId: item.productId,
+            quantity: item.quantity,
+            unitName,
+            conversionFactor,
+            unitPrice,
+            subtotal: itemSubtotal,
+          });
         }
 
-        const stockRequired = item.quantity * conversionFactor;
-        const alreadyReserved = reservedStock.get(product.id) || 0;
-        if (product.stock - alreadyReserved < stockRequired) {
-          throw new BadRequestException(`Insufficient stock for ${product.name}. Available: ${product.stock}`);
+        let discount = 0;
+        if (dto.discount && dto.discount > 0) {
+          discount = dto.discountType === 'PERCENTAGE'
+            ? subtotal * (dto.discount / 100)
+            : dto.discount;
         }
-        reservedStock.set(product.id, alreadyReserved + stockRequired);
 
-        const unitPrice = wholesaleCustomerActive && wholesalePrice != null ? wholesalePrice : generalPrice;
-        const itemSubtotal = unitPrice * item.quantity;
-        subtotal += itemSubtotal;
-        validatedItems.push({
-          productId: item.productId,
-          quantity: item.quantity,
-          unitName,
-          conversionFactor,
-          unitPrice,
-          subtotal: itemSubtotal,
-          product,
+        const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
+        const taxRate = tenant?.taxRate || 0;
+        const taxableAmount = subtotal - discount;
+        const tax = taxableAmount * (taxRate / 100);
+        const total = taxableAmount + tax;
+
+        const payments = dto.payments?.length
+          ? dto.payments
+          : [{ method: dto.paymentMethod, amount: dto.amountPaid || total }];
+        const amountPaid = payments.reduce((sum, payment) => sum + payment.amount, 0);
+        if (amountPaid < total) {
+          throw new BadRequestException('Payment amount is less than transaction total');
+        }
+        const changeDue = Math.max(amountPaid - total, 0);
+        const paymentMethod = payments.length > 1 ? 'Split Payment' : payments[0].method;
+
+        const txCount = await tx.transaction.count({ where: { tenantId } });
+        const receiptId = `REC-${Date.now().toString(36).toUpperCase()}-${(txCount + 1).toString().padStart(5, '0')}`;
+
+        const createdTransaction = await tx.transaction.create({
+          data: {
+            tenantId,
+            cashierId: userId,
+            customerId: dto.customerId || null,
+            receiptId,
+            idempotencyKey: dto.idempotencyKey || null,
+            subtotal,
+            discount,
+            discountType: dto.discountType,
+            tax,
+            total,
+            paymentMethod,
+            amountPaid,
+            changeDue,
+            status: 'COMPLETED',
+            note: dto.note,
+            items: {
+              create: validatedItems.map((item) => ({
+                productId: item.productId,
+                quantity: item.quantity,
+                unitName: item.unitName,
+                conversionFactor: item.conversionFactor,
+                unitPrice: item.unitPrice,
+                subtotal: item.subtotal,
+              })),
+            },
+            payments: {
+              create: payments.map((payment) => ({
+                method: payment.method,
+                amount: payment.amount,
+                reference: payment.reference,
+              })),
+            },
+          },
+          include,
         });
-      }
 
-      // 2. Calculate discount
-      let discount = 0;
-      if (dto.discount && dto.discount > 0) {
-        if (dto.discountType === 'PERCENTAGE') {
-          discount = subtotal * (dto.discount / 100);
-        } else {
-          discount = dto.discount;
+        for (const [productId, quantity] of reservedStock) {
+          await tx.product.update({
+            where: { id: productId },
+            data: { stock: { decrement: quantity } },
+          });
         }
+
+        await tx.inventoryLog.createMany({
+          data: [...reservedStock].map(([productId, quantity]) => ({
+            type: 'STOCK_OUT',
+            quantity: -quantity,
+            note: `Sale ${receiptId}`,
+            reference: createdTransaction.id,
+            productId,
+            tenantId,
+          })),
+        });
+
+        return createdTransaction;
+      }, {
+        maxWait: 10000,
+        timeout: 45000,
+      });
+    } catch (error) {
+      // If the connection drops around commit, resolve a retry using the same key.
+      if (dto.idempotencyKey) {
+        const committed = await this.prisma.transaction.findUnique({
+          where: { idempotencyKey: dto.idempotencyKey },
+          include,
+        }).catch(() => null);
+        if (committed) return committed;
       }
+      throw error;
+    }
 
-      // 3. Get tenant tax rate
-      const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
-      const taxRate = tenant?.taxRate || 0;
-      const taxableAmount = subtotal - discount;
-      const tax = taxableAmount * (taxRate / 100);
-      const total = taxableAmount + tax;
-
-      const payments = dto.payments?.length
-        ? dto.payments
-        : [{ method: dto.paymentMethod, amount: dto.amountPaid || total }];
-      const amountPaid = payments.reduce((sum, payment) => sum + payment.amount, 0);
-      if (amountPaid < total) {
-        throw new BadRequestException('Payment amount is less than transaction total');
-      }
-      const changeDue = Math.max(amountPaid - total, 0);
-      const paymentMethod = payments.length > 1 ? 'Split Payment' : payments[0].method;
-
-      const txCount = await tx.transaction.count({ where: { tenantId } });
-      const receiptId = `REC-${Date.now().toString(36).toUpperCase()}-${(txCount + 1).toString().padStart(5, '0')}`;
-
-      const transaction = await tx.transaction.create({
-        data: {
-          tenantId,
-          cashierId: userId,
-          customerId: dto.customerId || null,
-          receiptId,
-          subtotal,
-          discount,
-          discountType: dto.discountType,
-          tax,
-          total,
-          paymentMethod,
-          amountPaid,
-          changeDue,
-          status: 'COMPLETED',
-          note: dto.note,
-          items: {
-            create: validatedItems.map((item) => ({
-              productId: item.productId,
-              quantity: item.quantity,
-              unitName: item.unitName,
-              conversionFactor: item.conversionFactor,
-              unitPrice: item.unitPrice,
-              subtotal: item.subtotal,
-            })),
-          },
-          payments: {
-            create: payments.map((payment) => ({
-              method: payment.method,
-              amount: payment.amount,
-              reference: payment.reference,
-            })),
-          },
-        },
-        include: {
-          items: { include: { product: { select: { id: true, name: true, sku: true } } } },
-          payments: true,
-          cashier: { select: { id: true, name: true } },
-          customer: { select: { id: true, name: true } },
-        },
+    // The database commit is authoritative; optional side effects must not make
+    // a completed payment look like a failed checkout to the cashier.
+    try {
+      this.notifications.notifyTransaction(tenantId, {
+        id: transaction.id,
+        receiptId: transaction.receiptId,
+        total: transaction.total,
+        paymentMethod: transaction.paymentMethod,
+      });
+      this.notifications.notifyDataChanged(tenantId, 'transactions');
+      this.notifications.notifyPayment(tenantId, {
+        receiptId: transaction.receiptId,
+        method: transaction.paymentMethod,
+        amount: transaction.amountPaid,
       });
 
-      for (const item of validatedItems) {
-        await tx.product.update({
-          where: { id: item.productId },
-          data: { stock: { decrement: item.quantity * item.conversionFactor } },
-        });
-        await tx.inventoryLog.create({
-          data: {
-            type: 'STOCK_OUT',
-            quantity: -(item.quantity * item.conversionFactor),
-            note: `Sale ${receiptId}`,
-            reference: transaction.id,
-            productId: item.productId,
-            tenantId,
-          },
-        });
-      }
+      const lowStockItems = await this.prisma.product.findMany({
+        where: {
+          tenantId,
+          id: { in: transaction.items.map((item: any) => item.productId) },
+          status: 'ACTIVE',
+        },
+        select: { id: true, name: true, stock: true, minStock: true },
+      });
+      lowStockItems
+        .filter((product) => product.stock <= product.minStock)
+        .forEach((product) => this.notifications.notifyLowStock(tenantId, product));
+    } catch {
+      this.logger.warn(`Post-checkout notifications failed for committed transaction ${transaction.id}.`);
+    }
 
-      return transaction;
-    }, {
-      maxWait: 10000,
-      timeout: 20000,
-    });
-
-    this.notifications.notifyTransaction(tenantId, {
-      id: transaction.id,
-      receiptId: transaction.receiptId,
-      total: transaction.total,
-      paymentMethod: transaction.paymentMethod,
-    });
-    this.notifications.notifyDataChanged(tenantId, 'transactions');
-    this.notifications.notifyPayment(tenantId, {
-      receiptId: transaction.receiptId,
-      method: transaction.paymentMethod,
-      amount: transaction.amountPaid,
-    });
-
-    const lowStockItems = await this.prisma.product.findMany({
-      where: {
-        tenantId,
-        id: { in: transaction.items.map((item) => item.productId) },
-        status: 'ACTIVE',
-      },
-      select: { id: true, name: true, stock: true, minStock: true },
-    });
-    lowStockItems
-      .filter((product) => product.stock <= product.minStock)
-      .forEach((product) => this.notifications.notifyLowStock(tenantId, product));
-
-    // Generate accounting journal entry (fire-and-forget)
     this.generateSaleAccounting(tenantId, transaction);
-
-    // Send WhatsApp notification to member (fire-and-forget)
     this.whatsapp.enqueueNotification(tenantId, 'CHECKOUT_SUCCESS', transaction);
 
     return transaction;

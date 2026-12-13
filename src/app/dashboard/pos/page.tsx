@@ -15,6 +15,17 @@ function formatCurrency(n: number) {
 
 type CartItem = { product: any; quantity: number; cartKey: string; unitId?: string; unitName: string; conversionFactor: number };
 
+function createCheckoutRequestId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const random = () => Math.floor(Math.random() * 16);
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (character) => {
+    const value = random();
+    return (character === "x" ? value : (value & 0x3) | 0x8).toString(16);
+  });
+}
+
 const paymentIcons: Record<string, typeof Banknote> = {
   Cash: Banknote,
   QRIS: QrCode,
@@ -55,6 +66,7 @@ export default function POSPage() {
 
   // ── Exclusive feature: RECEIPT_OPTIONS / WHATSAPP_RECEIPT ──
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>("");
+  const checkoutRequestRef = useRef<{ fingerprint: string; idempotencyKey: string } | null>(null);
 
   useEffect(() => {
     if (cart.size === 0) {
@@ -121,6 +133,7 @@ export default function POSPage() {
   const checkoutMutation = useMutation({
     mutationFn: (data: any) => transactionApi.checkout(token!, data),
     onSuccess: async (data) => {
+      checkoutRequestRef.current = null;
       setReceipt(data);
       setCart(new Map());
       setCashAmount("");
@@ -381,17 +394,20 @@ export default function POSPage() {
       base.discountType = discountType;
     }
 
-    checkoutMutation.mutate(
-      splitPayment
-        ? {
-            ...base,
-            payments: [
-              { method: paymentMethod, amount: primaryAmount },
-              { method: secondaryMethod, amount: secondAmount },
-            ].filter((payment) => payment.amount > 0),
-          }
-        : base,
-    );
+    const checkoutPayload = splitPayment
+      ? {
+          ...base,
+          payments: [
+            { method: paymentMethod, amount: primaryAmount },
+            { method: secondaryMethod, amount: secondAmount },
+          ].filter((payment) => payment.amount > 0),
+        }
+      : base;
+    const fingerprint = JSON.stringify(checkoutPayload);
+    if (!checkoutRequestRef.current || checkoutRequestRef.current.fingerprint !== fingerprint) {
+      checkoutRequestRef.current = { fingerprint, idempotencyKey: createCheckoutRequestId() };
+    }
+    checkoutMutation.mutate({ ...checkoutPayload, idempotencyKey: checkoutRequestRef.current.idempotencyKey });
   }
 
   return (

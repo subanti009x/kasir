@@ -1,4 +1,4 @@
-import { IsString, IsNumber, IsArray, IsOptional, IsInt, Min, ValidateNested } from 'class-validator';
+import { IsString, IsNumber, IsArray, IsOptional, IsInt, IsUUID, Min, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -41,6 +41,11 @@ export class TransactionPaymentDto {
 }
 
 export class CheckoutDto {
+  @ApiPropertyOptional({ format: 'uuid', description: 'Stable key reused when retrying the same checkout request.' })
+  @IsOptional()
+  @IsUUID()
+  idempotencyKey?: string;
+
   @ApiProperty({ type: [TransactionItemDto] })
   @IsArray()
   @ValidateNested({ each: true })
